@@ -391,13 +391,13 @@ The two upstream reads are sequential, not parallel. Reading the metrics after t
 
 ## Compatibility and verification
 
-The proxy renders responses with its own copy of the client library. When Pushgateway is built with a newer library or changes its `/metrics` handler options, the two can differ in the rendering layer only: which formats are offered, name escaping and content encodings. The data itself always comes from the running Pushgateway. Updating the proxy's client library and matching Pushgateway's handler options brings the proxy up to date.
+The proxy renders responses with its own copy of the client library. When Pushgateway is built with a newer library or changes its `/metrics` handler options, the two can differ in the rendering layer only: which formats are offered, name escaping and content encodings. The data itself always comes from the running Pushgateway. The proxy keeps its client libraries at their latest releases, so the rendering layer follows the libraries rather than any Pushgateway release. Those differences are reported, not treated as failures, because the compatibility promises leave formats, escaping and encodings to the libraries.
 
 ### Integration tests
 
-Run the proxy against the official Pushgateway container image. At the start of implementation, select one stable release and record its exact tag in the tests. Use direct scrapes of that release as the reference for the first proxy release. Run the same tests on a schedule against the latest Pushgateway release. A difference there means the rendering layer has drifted from upstream and the proxy's client library or handler options need updating.
+Run the proxy against the official Pushgateway container image. The reference release, `prom/pushgateway:v1.11.5`, is recorded in the tests, and `PUSHGATEWAY_IMAGE` selects another image. The integration-latest job runs the same tests daily against `prom/pushgateway:latest`. A failure there means Pushgateway changed in a way that affects the proxy's data, such as the query API, and needs a human.
 
-The tests need no Prometheus server. Go test code pushes metrics to Pushgateway, using protobuf pushes for native histograms, and scrapes Pushgateway both directly and through the proxy with the Accept and Accept-Encoding headers that Prometheus sends. Compare negotiated formats and content encodings, then compare decoded metrics, allowing for upstream process metrics that change between scrapes. Ignore sample ordering and differences in compressed bytes. With all data fresh, preserve every series. With expired data, the only omissions should be the matching expired samples.
+The tests need no Prometheus server. Go test code pushes metrics to Pushgateway, using protobuf pushes for native histograms, and scrapes Pushgateway both directly and through the proxy with the Accept and Accept-Encoding headers that Prometheus sends. Compare decoded pushed metrics and fail on any difference, ignoring upstream process metrics that change between scrapes. Report differences in negotiated formats and content encodings in the test log and the job summary without failing. Ignore sample ordering and differences in compressed bytes. With all data fresh, preserve every series. With expired data, the only omissions should be the matching expired samples.
 
 Tests that need expired data use a short TTL and wait well past it. They do not depend on exact timing.
 
@@ -417,7 +417,7 @@ The check uses the integration test setup with generated data shaped like contro
 
 For each size, the check repeats direct and proxied scrapes, takes the medians and writes them, with the relative overhead, to the job summary. The only failure condition is a proxied scrape of the largest store taking longer than 10 seconds, Prometheus's default scrape timeout. A failure means the architecture needs review. The relative overhead is reported but not checked, because CI machines vary and small stores make fixed costs look large.
 
-The check is added together with the integration tests, right after the first pull request that makes the whole scrape path work, so that the architecture is measured as early as possible. Whether it runs on every pull request or only on a schedule depends on how long the largest size takes.
+The check is added together with the integration tests, right after the first pull request that makes the whole scrape path work, so that the architecture is measured as early as possible. It takes about ten seconds, so it runs on every pull request. The failure condition applies to the median of the proxied scrapes. The first measurement, on a development machine, took a median of 0.17 seconds directly and 0.42 seconds through the proxy for the largest store.
 
 ### Unit tests
 
@@ -440,9 +440,9 @@ CI runs on GitHub Actions and follows what Pushgateway's own workflows check, wi
 | test | `go vet`, `go test -race ./...` for unit tests, and no diff from `go mod tidy` | Pull requests and pushes | Yes |
 | lint | golangci-lint with Pushgateway's configuration: `modernize`, `revive` and `staticcheck`, formatted with `gofumpt` and `goimports` | Pull requests and pushes | Yes |
 | govulncheck | Known vulnerabilities in dependencies and the standard library | Pull requests, pushes and daily | Yes |
-| integration | Integration tests against the pinned Pushgateway image | Pull requests and pushes | Yes |
-| integration-latest | The same tests against the latest Pushgateway image | Scheduled | No. A failure notifies the maintainer |
-| performance | The [performance check](#performance-check) | Pull requests or scheduled, decided after the first measurement | Yes |
+| integration | Integration tests against the reference Pushgateway image | Pull requests and pushes | Yes |
+| integration-latest | The same tests against the latest Pushgateway image | Daily | No. A failure notifies the maintainer |
+| performance | The [performance check](#performance-check) against the reference Pushgateway image | Pull requests and pushes | Yes |
 
 - Tests run on the latest stable Go release only.
 - There is no coverage threshold.
@@ -557,9 +557,11 @@ The README serves users and links to this document for reasons. In order:
 ### Dependency updates
 
 - Dependabot opens one grouped pull request per ecosystem each month for Go modules, GitHub Actions and the distroless base image, as Pushgateway does for its modules and actions.
-- The pinned Pushgateway image used as the integration test reference is excluded. Changing the reference is a deliberate choice, and the scheduled job already watches the latest release.
+- The reference Pushgateway image of the integration tests is recorded in Go code, which Dependabot does not update. Changing the reference is a deliberate choice, and the daily integration-latest job already watches the latest release.
+- Dependabot waits seven days after a release before proposing it, using its `cooldown` option, so that a broken or malicious release is likely to be withdrawn first. Security updates do not wait.
 - Dependabot security updates are enabled, so vulnerable dependencies get pull requests without waiting for the monthly run.
-- Dependency pull requests merge automatically once all required jobs pass. A dependency update that changes the rendering layer makes the integration comparison with the pinned Pushgateway fail, so it stops for a human decision.
+- A workflow enables auto-merge on Dependabot pull requests except major updates, which `dependabot/fetch-metadata` identifies. GitHub merges them by rebasing once every required job passes, including the integration tests, which fail only on data differences. Auto-merge must be allowed in the repository settings. Major updates wait for a human.
+- The DCO app does not require a sign-off on commits authored by bots, so Dependabot's commits pass the DCO check.
 
 ### Contributing
 
@@ -567,7 +569,7 @@ The README serves users and links to this document for reasons. In order:
 
 - Small fixes as pull requests directly. New features and behavior changes start with an issue, checked against the scope in this document.
 - Updates to this document in the same pull request as any design change.
-- `go test ./...` for unit tests. Integration tests need Docker.
+- `go test ./...` for unit tests. Integration tests need Docker and run with `go test -tags integration ./integration/`.
 - Code that passes the CI lint configuration and formatters.
 - Code derived from upstream marked as described in [Implementation policy](#implementation-policy).
 - A DCO sign-off on every commit, as Pushgateway requires, checked by the DCO app. Contributors certify that they may submit the code under the Apache License.
