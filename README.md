@@ -232,4 +232,4 @@ The [design document](docs/design.md) explains the freshness semantics, why expi
 
 ## License
 
-[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attributions. Release archives and images also carry the licenses and notices of the dependencies they include.
+[Apache License 2.0](LICENSE). The software is provided "as is", without warranty of any kind, and the authors are not liable for any damages arising from its use. See sections 7 and 8 of the license. See [NOTICE](NOTICE) for attributions. Release archives and images also carry the licenses and notices of the dependencies they include.
