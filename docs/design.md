@@ -72,7 +72,7 @@ Any other method on any path returns 405 with `Allow: GET, HEAD` and a body stat
 
 Requests from scrapers never reach Pushgateway. The proxy's upstream requests use fixed paths and headers. Client input is interpreted only by the client library's handler, which reads the Accept and Accept-Encoding headers and the `name[]` query parameter.
 
-Later releases may serve read-only API paths where TTL has a clear meaning: `GET /api/v1/metrics` with expired families removed, and `GET /api/v1/status` passed through.
+A later release may serve `GET /api/v1/metrics` with expired families removed, because TTL has a clear meaning there. Paths that would only relay Pushgateway's internals, such as `/api/v1/status`, stay unserved. Information about the proxy itself, if ever exposed, uses paths that do not overlap Pushgateway's, so a client expecting Pushgateway's response never receives a different shape.
 
 ## Freshness
 
