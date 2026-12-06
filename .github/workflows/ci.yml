@@ -52,7 +52,7 @@ jobs:
           go-version: stable
           check-latest: true
       - name: Run integration tests against the pinned Pushgateway image
-        run: go test -tags integration -count=1 -skip TestPerformance ./integration/
+        run: go test -tags integration -count=1 -skip TestPerformance -v ./integration/
 
   performance:
     name: performance
