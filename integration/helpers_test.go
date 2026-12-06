@@ -414,35 +414,43 @@ func hasSample(families map[string]*dto.MetricFamily, name string, want map[stri
 	return false
 }
 
-// renderingDifferences collects differences in the rendering layer between
-// direct and proxied scrapes. They are reported, not failed: formats,
-// escaping and encodings come from the client library versions, which the
-// proxy updates independently of Pushgateway.
-var renderingDifferences struct {
+// summary serializes writes to the GitHub Actions job summary.
+var summary struct {
 	sync.Mutex
-	written bool
+	renderingHeaderWritten bool
 }
 
+// writeSummary appends markdown to the job summary when running in GitHub
+// Actions.
+func writeSummary(t *testing.T, markdown string) {
+	t.Helper()
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Logf("writing the job summary: %v", err)
+		return
+	}
+	defer f.Close()
+	fmt.Fprint(f, markdown)
+}
+
+// reportRenderingDifference records a difference in the rendering layer
+// between direct and proxied scrapes. Differences are reported, not failed:
+// formats, escaping and encodings come from the client library versions,
+// which the proxy updates independently of Pushgateway.
 func reportRenderingDifference(t *testing.T, format string, args ...any) {
 	t.Helper()
 	line := fmt.Sprintf(format, args...)
 	t.Logf("rendering difference: %s", line)
 
-	path := os.Getenv("GITHUB_STEP_SUMMARY")
-	if path == "" {
-		return
+	summary.Lock()
+	defer summary.Unlock()
+	if !summary.renderingHeaderWritten {
+		writeSummary(t, fmt.Sprintf("### Rendering differences from direct scrapes of %s\n\n", image))
+		summary.renderingHeaderWritten = true
 	}
-	renderingDifferences.Lock()
-	defer renderingDifferences.Unlock()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Logf("writing the step summary: %v", err)
-		return
-	}
-	defer f.Close()
-	if !renderingDifferences.written {
-		fmt.Fprintf(f, "### Rendering differences from direct scrapes of %s\n\n", image)
-		renderingDifferences.written = true
-	}
-	fmt.Fprintf(f, "- %s\n", line)
+	writeSummary(t, "- "+line+"\n")
 }
