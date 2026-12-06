@@ -279,7 +279,9 @@ The proxy completes both upstream reads and the filtering before it writes the f
 
 Validation of the query API response is strict for the fields that freshness depends on and ignores everything else:
 
-- The response is invalid if `status` is not `success`, if a family in a group has a missing or unparsable `time_stamp`, or if a sample has no labels.
+- The response is invalid if `status` is not `success`, if `data` is missing, if a group has no labels, if a family in a group has a missing or unparsable `time_stamp` or no metrics, or if a sample has no labels.
+- In each group, `labels` holds the grouping labels and every other key whose value is a JSON object is a family. Pushgateway writes the families into the same object as `labels`, so a pushed family named `labels` replaces the grouping labels in its response. That response is invalid.
+- The metrics response is invalid unless its content type is delimited protobuf, and, if it states a name escaping scheme, the scheme is `allow-utf-8`. Pushgateway releases that predate name escaping state none and send names unescaped.
 - Unknown keys, including any that later Pushgateway releases add, are ignored.
 
 An invalid response fails the whole scrape. Guessing would either leak expired data or hide fresh data, while a failed scrape sets `up` to 0 and is noticed.
@@ -310,10 +312,11 @@ Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`,
 `internal/pushgateway`:
 
 - `Client` builds the three upstream URLs from `--pushgateway.url`, `--pushgateway.route-prefix` and `--pushgateway.telemetry-path`, and holds a replaceable HTTP client.
-- `QueryAPI(ctx)` reads and validates `/api/v1/metrics` into `expiry.Group` values that keep only what freshness needs: group labels, each family's `time_stamp` and each sample's labels.
-- `Metrics(ctx)` reads `/metrics` as delimited protobuf with `escaping=allow-utf-8`.
-- `Ready(ctx)` queries `/-/ready`.
-- Errors distinguish unreachable, non-200, invalid and timed out, which map to 502 or 504 and to the result label of the proxy's own metrics.
+- `Session()` takes the current HTTP client once. A scrape makes all its upstream requests through one session, so replacing the client on SIGHUP never splits a scrape between two configurations.
+- `Session.QueryAPI(ctx)` reads and validates `/api/v1/metrics` into `expiry.Group` values that keep only what freshness needs: group labels, each family's `time_stamp` and each sample's labels.
+- `Session.Metrics(ctx)` reads `/metrics` as delimited protobuf with `escaping=allow-utf-8`.
+- `Session.Ready(ctx)` queries `/-/ready`.
+- Errors distinguish unreachable, non-200, invalid, timed out and canceled, which map to 502 or 504 and to the result label of the proxy's own metrics. Canceled means the scraper disconnected, so no response is sent. Error messages carry upstream details, including up to 512 bytes of a non-200 response body, for the log only.
 
 `internal/proxy` routes the endpoint table, answers 405 and 404, serves `/-/healthy`, `/-/ready` and `/proxy/metrics`, and runs each scrape. A scrape passes its filtered families to `promhttp.HandlerFor` through a gatherer that returns them.
 
@@ -338,7 +341,7 @@ All steps run in the connection's goroutine, in order:
 |---|---|---|---|
 | 1 | Take the receipt time from the clock, once | `proxy` | |
 | 2 | Bound the request context by `--pushgateway.timeout` | `proxy` | |
-| 3 | Take the current upstream HTTP client, once, and use it to the end of the scrape | `pushgateway` | |
+| 3 | Take a session with the current upstream HTTP client, once, and use it to the end of the scrape | `pushgateway.Client.Session` | |
 | 4 | Read and validate the query API response | `pushgateway.QueryAPI` | 502 or 504 |
 | 5 | Build the exclusion set | `expiry.Expired` | |
 | 6 | Read the metrics as protobuf | `pushgateway.Metrics` | 502 or 504 |
