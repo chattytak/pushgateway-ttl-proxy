@@ -80,7 +80,7 @@ The upstream flags mirror Pushgateway's own flags, so their values can be copied
 
 The proxy builds upstream paths the way Pushgateway registers them: the metrics path joins the route prefix and the telemetry path, and `/api/v1/metrics` and `/-/ready` follow the route prefix. When Pushgateway's `--web.route-prefix` is unset, Pushgateway takes the prefix from the path of `--web.external-url`. Set `--pushgateway.route-prefix` to the prefix in effect.
 
-`--pushgateway.timeout` bounds all upstream requests of one scrape. The default is 10 seconds, the same as Prometheus's default scrape timeout. When it expires, the scrape fails with 504. The proxy does not read `X-Prometheus-Scrape-Timeout-Seconds`, because that would interpret client input. A later release may honor it behind an opt-in flag.
+`--pushgateway.timeout` bounds all upstream requests of one scrape. It uses Go duration syntax, must be positive, and defaults to 10 seconds, the same as Prometheus's default scrape timeout. When it expires, the scrape fails with 504. The proxy does not read `X-Prometheus-Scrape-Timeout-Seconds`, because that would interpret client input. A later release may honor it behind an opt-in flag.
 
 `--pushgateway.http-config-file` optionally names a YAML file in the format of Prometheus's `http_config`, loaded with the `HTTPClientConfig` type from `prometheus/common`. It covers TLS, custom CAs, client certificates and basic authentication for a protected Pushgateway, with secrets read from files. No new configuration format is introduced.
 
@@ -88,7 +88,7 @@ The proxy never retries an upstream request. The next scrape is the retry. Retry
 
 Upstream responses have no size limit. A limit would turn a large but valid store into failed scrapes.
 
-Connections to Pushgateway are reused with the Go HTTP client's defaults.
+The HTTP client comes from `prometheus/common` with the `http_config` defaults whether or not a file is given, so adding a file changes only what the file sets. It reuses connections and closes idle ones after five minutes.
 
 ### Listening
 
@@ -99,6 +99,8 @@ The listening flags also mirror Pushgateway's:
 | `--web.listen-address` | `--web.listen-address` | `:10091` |
 | `--web.route-prefix` | `--web.route-prefix` | empty |
 | `--web.telemetry-path` | `--web.telemetry-path` | `/metrics` |
+
+`--web.telemetry-path` must start with `/` and must not equal `/-/healthy`, `/-/ready` or `/proxy/metrics` under the route prefix. The proxy refuses to start otherwise.
 
 Pushgateway listens on `:9091` by default, so the proxy cannot share that port as a sidecar. Port 10091 is not listed in the [Prometheus default port allocations](https://github.com/prometheus/prometheus/wiki/Default-port-allocations) as of November 2026, and it avoids 9092, which that list keeps unallocated because of Kafka. The project does not register a port there.
 
@@ -144,8 +146,8 @@ Logging uses `promslog` from `prometheus/common` with the same flags and default
 Prometheus already records `up` and `scrape_duration_seconds` for the proxied scrape. The proxy's own metrics add what only the proxy knows:
 
 - `pushgateway_ttl_proxy_build_info` and the standard Go and process metrics.
-- Upstream requests by request (`query_api`, `metrics`, `ready`) and result (`success`, `error`, `timeout`), as a counter and a duration histogram. These show whether the proxy or Pushgateway is slow and which failure occurred.
-- The numbers of families and samples expired in the most recent scrape. A high count for live jobs suggests a TTL that is too short.
+- Upstream requests by request (`query_api`, `metrics`, `ready`) and result (`success`, `error`, `timeout`), as the counter `pushgateway_ttl_proxy_upstream_requests_total` and the histogram `pushgateway_ttl_proxy_upstream_request_duration_seconds`. The duration includes reading and decoding the response. A request canceled because the scraper disconnected counts as `error`. These show whether the proxy or Pushgateway is slow and which failure occurred.
+- `pushgateway_ttl_proxy_last_scrape_expired_families` and `pushgateway_ttl_proxy_last_scrape_expired_samples`: the numbers of families, counted per group, and samples expired in the most recent scrape that read the query API. A high count for live jobs suggests a TTL that is too short.
 
 They are served at `/proxy/metrics` under `--web.route-prefix`, on the same listener. Prometheus scrapes them as a separate job by setting `metrics_path`. The path does not overlap Pushgateway's routes and stays outside `/-/`, which Pushgateway uses for its own lifecycle endpoints.
 
@@ -306,7 +308,7 @@ Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`,
 - `Group`: a push group from the query API, reduced to its group labels and, for each family, the name, `time_stamp` and each sample's labels.
 - `Identity`: a family name and a label set, comparable regardless of label order. Labels with an empty value are ignored, because Prometheus [treats an empty label value as an absent label](https://prometheus.io/docs/concepts/data_model/#metric-names-and-labels). The same sample yields the same identity whether it comes from the query API or from protobuf.
 - `TTLFunc func(groupLabels map[string]string, family string) time.Duration`: the TTL lookup from [Configuration](#ttl). The first release always returns `--ttl`.
-- `Expired(groups, now, ttl) Set`: builds the exclusion set from the query API response. It never includes `push_time_seconds` or `push_failure_time_seconds`, and includes nothing when the TTL is 0.
+- `Expired(groups, now, ttl) (Set, int)`: builds the exclusion set from the query API response and counts the expired families per group. It never includes `push_time_seconds` or `push_failure_time_seconds`, and includes nothing when the TTL is 0.
 - `Filter(families, set) families`: removes the metrics in the set and drops families left with no metrics. Pushgateway's `/metrics` never shows an empty family either, because [gathering drops families without metrics](https://github.com/prometheus/client_golang/blob/v1.24.1/prometheus/internal/metric.go#L85-L101).
 
 `internal/pushgateway`:
@@ -326,12 +328,13 @@ Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`,
 
 | Goroutine | Created by | Count | Role | Ends |
 |---|---|---|---|---|
-| main | Go runtime | 1 | Flags, validation, assembly, signals, shutdown and reload | After shutdown |
+| main | Go runtime | 1 | Flags, validation, assembly, then serving until the listeners close | After shutdown |
+| Signals | main | 1 | Reload on SIGHUP, and `Shutdown` on SIGTERM or SIGINT | After shutdown |
 | Listener | exporter-toolkit [`ServeMultiple`](https://github.com/prometheus/exporter-toolkit/blob/v0.20.0/web/tls_config.go#L318-L326) | One per `--web.listen-address` | Accepts connections | On `Shutdown` |
 | Connection | net/http, one per connection | One per connection | Reads requests and runs the handler. Each scrape runs entirely here, step by step | When the connection closes |
 | Upstream connection I/O | net/http client internals | One or more per upstream connection | Reads upstream responses | When idle connections close |
 
-The proxy's own code starts no goroutines besides main. A scrape starts none.
+The proxy's own code starts one goroutine besides main, for signals, because exporter-toolkit's `ListenAndServe` blocks its caller until every listener stops. A scrape starts none.
 
 ### Steps of one scrape
 
@@ -384,7 +387,7 @@ The proxy renders responses with its own copy of the client library. When Pushga
 
 ### Integration tests
 
-Run the proxy against the official Pushgateway container image. At the start of implementation, select one stable release and record its exact tag in the tests. Use direct scrapes of that release as the reference for the first proxy release. Run the same tests on a schedule against the latest Pushgateway release. A difference there means the rendering layer has drifted from upstream and the proxy's client library or handler options need updating.
+Run the proxy against the official Pushgateway container image. At the start of implementation, select one stable release and record its exact tag in the tests. Use direct scrapes of that release as the reference for the first proxy release. The first release uses the same versions of `client_golang`, `prometheus/common` and `exporter-toolkit` as that release, so the rendering layer matches it. Run the same tests on a schedule against the latest Pushgateway release. A difference there means the rendering layer has drifted from upstream and the proxy's client library or handler options need updating.
 
 The tests need no Prometheus server. Go test code pushes metrics to Pushgateway, using protobuf pushes for native histograms, and scrapes Pushgateway both directly and through the proxy with the Accept and Accept-Encoding headers that Prometheus sends. Compare negotiated formats and content encodings, then compare decoded metrics, allowing for upstream process metrics that change between scrapes. Ignore sample ordering and differences in compressed bytes. With all data fresh, preserve every series. With expired data, the only omissions should be the matching expired samples.
 
