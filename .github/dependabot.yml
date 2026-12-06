@@ -24,3 +24,15 @@ updates:
       github-actions:
         patterns:
           - "*"
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # Wait a week after a release before proposing it. Security updates do
+    # not wait.
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"
