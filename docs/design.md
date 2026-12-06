@@ -418,7 +418,24 @@ The daily govulncheck and the scheduled integration-latest job are what make the
 
 GitHub disables scheduled workflows in a public repository after 60 days without repository activity. GitHub's documentation does not define repository activity. Monthly dependency updates merged into `main` probably keep the schedules running, but that is not guaranteed. If they stop, the maintainer re-enables them. Users have reported a warning email a week before scheduled workflows are disabled, but the documentation does not promise one. Notifications for scheduled runs go to the user who created the workflow or last changed its cron schedule, who needs Actions notifications enabled.
 
-CI is introduced together with the first code. From then on, every change to `main`, including documentation, goes through a pull request. Branch protection on `main` requires a pull request and the required jobs, and forbids force pushes and deletion. Approval is not required while there is a single maintainer, because GitHub does not let authors approve their own pull requests. Pull requests are merged by rebasing, which keeps each commit.
+### Pull request workflow
+
+CI is introduced together with the first code. From then on, every change to `main`, including documentation, goes through a pull request, for the maintainer as for any contributor.
+
+The first release is built in pull requests that each add one part and pass CI on their own:
+
+1. Foundation: `go.mod`, a `main.go` that handles `--version`, the CI workflows, the lint configuration and Dependabot.
+2. `internal/expiry` with its unit tests.
+3. `internal/pushgateway` with tests against a fake server.
+4. `internal/proxy`, `internal/selfmetrics` and the assembly in `main.go`.
+5. Integration tests against the official Pushgateway image.
+6. README, `CONTRIBUTING.md`, `SECURITY.md`, templates and the GoReleaser configuration.
+
+`v0.1.0` is tagged after the last of them. Within a pull request, commits stay split by content. Pull requests are merged by rebasing, which keeps each commit.
+
+A repository ruleset on `main` requires a pull request with zero approvals and the required jobs, forbids force pushes and deletion, and has an empty bypass list. In a personal repository only the owner and collaborators can merge, so no outside pull request reaches `main` without the maintainer merging it. GitHub's default also requires the maintainer to approve workflow runs from first-time contributors. The maintainer's own pull requests are merged after CI passes and the maintainer confirms. A formal approval is not possible there, because [pull request authors cannot approve their own pull requests](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/approving-a-pull-request-with-required-reviews).
+
+When collaborators who can merge join, a second ruleset requires one approval, with the owner allowed to bypass it for pull requests only. Rulesets aggregate, so the first ruleset still requires the CI jobs from everyone. How the two combine is tested when that happens. The first ruleset is tested after the first pull request is merged: a direct push to `main` must be rejected, and a pull request must not be mergeable before its required jobs pass.
 
 ## Releases and distribution
 
