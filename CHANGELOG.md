@@ -1,0 +1,13 @@
+# Changelog
+
+All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/). Changes to the [compatibility promises](docs/design.md#compatibility-promises) are called out.
+
+## Unreleased
+
+First release.
+
+- Serves Pushgateway's metrics to Prometheus with pushed metric families omitted once their last write in a push group is at least `--ttl` old. Pushgateway's data is never deleted.
+- Read-only: GET on the metrics path, `/-/healthy`, `/-/ready` and `/proxy/metrics`. Other methods get 405 and other paths 404.
+- Reads Pushgateway's metrics as protobuf and renders them with the Prometheus client library, negotiating formats and encodings as Pushgateway does.
+- Listening, TLS and authentication flags from exporter-toolkit, and TLS and authentication towards Pushgateway through `--pushgateway.http-config-file`.
+- Tested against Pushgateway v1.11.5.
