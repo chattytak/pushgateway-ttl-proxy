@@ -1,0 +1,30 @@
+name: integration-latest
+
+# Runs the integration tests against the latest Pushgateway release. A
+# failure means Pushgateway changed in a way that affects the proxy, and
+# needs a human. GitHub notifies the user who last changed the schedule.
+
+on:
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration-latest:
+    name: integration-latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Run integration tests against the latest Pushgateway image
+        run: go test -tags integration -count=1 ./integration/
+        env:
+          PUSHGATEWAY_IMAGE: prom/pushgateway:latest
