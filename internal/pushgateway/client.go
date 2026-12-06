@@ -132,7 +132,7 @@ func New(baseURL, routePrefix, telemetryPath string, httpClient *http.Client) (*
 		return nil, errors.New("no HTTP client")
 	}
 
-	prefix := routePrefixPath(routePrefix)
+	prefix := RoutePrefix(routePrefix)
 	join := func(p string) string {
 		u := url.URL{Scheme: base.Scheme, Host: base.Host, Path: p}
 		return u.String()
@@ -147,13 +147,13 @@ func New(baseURL, routePrefix, telemetryPath string, httpClient *http.Client) (*
 	return c, nil
 }
 
-// routePrefixPath normalizes a route prefix with the same result as
+// RoutePrefix normalizes a route prefix with the same result as
 // computeRoutePrefix
 // (https://github.com/prometheus/pushgateway/blob/v1.11.5/main.go#L246-L268):
 // "/" means no prefix, a leading "/" is added and one trailing "/" is
 // removed. Pushgateway then registers the query API and readiness paths by
 // appending them to the prefix, and the metrics path with path.Join.
-func routePrefixPath(prefix string) string {
+func RoutePrefix(prefix string) string {
 	if prefix == "" || prefix == "/" {
 		return ""
 	}
