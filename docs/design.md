@@ -2,7 +2,13 @@
 
 ## Scope
 
+The purpose of this project is to provide logical TTL through a proxy, without physically deleting metrics from Pushgateway.
+
 The proxy serves Prometheus scrapes from a configured Pushgateway. Clients continue to write directly to Pushgateway. Filtering affects only the scrape response. Pushgateway retains its stored metrics. The design applies to standalone and sidecar deployments.
+
+## Implementation policy
+
+Keep the implementation to the minimum necessary to provide TTL, using the Go standard library and upstream Prometheus libraries.
 
 ## Freshness
 
