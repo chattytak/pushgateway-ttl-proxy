@@ -132,11 +132,12 @@ func (s Set) Contains(id Identity) bool {
 }
 
 // Expired returns the identities of every sample in a family whose age at
-// now is greater than or equal to its TTL. The age is now minus the family's
-// write time. Families with a TTL of 0 or less and the families that
-// Pushgateway generates for each group are never expired.
-func Expired(groups []Group, now time.Time, ttl TTLFunc) Set {
-	set := Set{}
+// now is greater than or equal to its TTL, and the number of such families
+// counted per group. The age is now minus the family's write time. Families
+// with a TTL of 0 or less and the families that Pushgateway generates for
+// each group are never expired.
+func Expired(groups []Group, now time.Time, ttl TTLFunc) (set Set, families int) {
+	set = Set{}
 	for _, g := range groups {
 		for _, f := range g.Families {
 			if f.Name == pushTimeFamily || f.Name == pushFailureTimeFamily {
@@ -146,12 +147,13 @@ func Expired(groups []Group, now time.Time, ttl TTLFunc) Set {
 			if d <= 0 || now.Sub(f.WriteTime) < d {
 				continue
 			}
+			families++
 			for _, labels := range f.Samples {
 				set[NewIdentity(f.Name, labels)] = struct{}{}
 			}
 		}
 	}
-	return set
+	return set, families
 }
 
 // Filter removes the metrics whose identities are in set and drops families

@@ -76,6 +76,12 @@ func assertFamilies(t *testing.T, got, want []*dto.MetricFamily) {
 	}
 }
 
+// expired returns only the identity set from expiry.Expired.
+func expired(groups []expiry.Group, now time.Time, ttl expiry.TTLFunc) expiry.Set {
+	set, _ := expiry.Expired(groups, now, ttl)
+	return set
+}
+
 func oneFamilyGroup(groupLabels map[string]string, family string, written time.Time, samples ...map[string]string) expiry.Group {
 	return expiry.Group{
 		Labels:   groupLabels,
@@ -88,13 +94,13 @@ func TestExpiredAtTTLBoundary(t *testing.T) {
 	id := expiry.NewIdentity("x", labels("job", "a", "instance", ""))
 	ttl := expiry.ConstantTTL(time.Minute)
 
-	if !expiry.Expired([]expiry.Group{g}, at(60), ttl).Contains(id) {
+	if !expired([]expiry.Group{g}, at(60), ttl).Contains(id) {
 		t.Error("a family whose age equals the TTL is not expired")
 	}
-	if expiry.Expired([]expiry.Group{g}, at(60).Add(-time.Nanosecond), ttl).Contains(id) {
+	if expired([]expiry.Group{g}, at(60).Add(-time.Nanosecond), ttl).Contains(id) {
 		t.Error("a family just under the TTL is expired")
 	}
-	if expiry.Expired([]expiry.Group{g}, at(-10), ttl).Contains(id) {
+	if expired([]expiry.Group{g}, at(-10), ttl).Contains(id) {
 		t.Error("a family written after the receipt time is expired")
 	}
 }
@@ -103,7 +109,7 @@ func TestExpiredWithTTLZeroOrLess(t *testing.T) {
 	g := oneFamilyGroup(labels("job", "a"), "x", at(0), labels("job", "a"))
 	now := t0.Add(10 * 365 * 24 * time.Hour)
 	for _, ttl := range []time.Duration{0, -time.Second} {
-		if set := expiry.Expired([]expiry.Group{g}, now, expiry.ConstantTTL(ttl)); len(set) != 0 {
+		if set := expired([]expiry.Group{g}, now, expiry.ConstantTTL(ttl)); len(set) != 0 {
 			t.Errorf("TTL %v: got %d expired identities, want none", ttl, len(set))
 		}
 	}
@@ -117,7 +123,7 @@ func TestExpiredNeverIncludesPushTimeFamilies(t *testing.T) {
 			{Name: "push_failure_time_seconds", WriteTime: at(0), Samples: []map[string]string{labels("job", "a")}},
 		},
 	}
-	if set := expiry.Expired([]expiry.Group{g}, at(3600), expiry.ConstantTTL(time.Minute)); len(set) != 0 {
+	if set := expired([]expiry.Group{g}, at(3600), expiry.ConstantTTL(time.Minute)); len(set) != 0 {
 		t.Errorf("got %d expired identities, want none", len(set))
 	}
 }
@@ -134,7 +140,7 @@ func TestExpiredLooksUpTTLPerGroupAndFamily(t *testing.T) {
 		}
 		return time.Minute
 	}
-	set := expiry.Expired(groups, at(120), ttl)
+	set := expired(groups, at(120), ttl)
 	if !set.Contains(expiry.NewIdentity("x", labels("job", "short"))) {
 		t.Error("x in job short is not expired")
 	}
@@ -156,7 +162,7 @@ func TestEveryFamilyIsJudgedAtTheSameReceiptTime(t *testing.T) {
 		calls++
 		return time.Minute
 	}
-	set := expiry.Expired(groups, at(60), ttl)
+	set := expired(groups, at(60), ttl)
 	if calls != 2 {
 		t.Errorf("TTL looked up %d times, want 2", calls)
 	}
@@ -174,7 +180,7 @@ func TestSameFamilyInTwoGroups(t *testing.T) {
 	}
 	families := []*dto.MetricFamily{gauge("backup_files", 42, []string{"instance", "cp-1", "job", "backup"}, []string{"instance", "cp-2", "job", "backup"})}
 
-	got := expiry.Filter(families, expiry.Expired(groups, at(60), expiry.ConstantTTL(time.Minute)))
+	got := expiry.Filter(families, expired(groups, at(60), expiry.ConstantTTL(time.Minute)))
 
 	assertFamilies(t, got, []*dto.MetricFamily{gauge("backup_files", 42, []string{"instance", "cp-2", "job", "backup"})})
 }
@@ -193,14 +199,14 @@ func TestSameOutputFromDifferentPushes(t *testing.T) {
 	ttl := expiry.ConstantTTL(time.Minute)
 
 	oneGroup := []expiry.Group{oneFamilyGroup(labels("job", "backup", "instance", "cp-1"), "backup_files", at(0), jp, us)}
-	got := expiry.Filter(scraped(), expiry.Expired(oneGroup, at(60), ttl))
+	got := expiry.Filter(scraped(), expired(oneGroup, at(60), ttl))
 	assertFamilies(t, got, nil)
 
 	twoGroups := []expiry.Group{
 		oneFamilyGroup(labels("job", "backup", "instance", "cp-1"), "backup_files", at(0), jp),
 		oneFamilyGroup(labels("job", "backup", "instance", "cp-1", "region", "us"), "backup_files", at(30), us),
 	}
-	got = expiry.Filter(scraped(), expiry.Expired(twoGroups, at(60), ttl))
+	got = expiry.Filter(scraped(), expired(twoGroups, at(60), ttl))
 	assertFamilies(t, got, []*dto.MetricFamily{gauge("backup_files", 7, []string{"instance", "cp-1", "job", "backup", "region", "us"})})
 }
 
@@ -208,7 +214,7 @@ func TestSameOutputFromDifferentPushes(t *testing.T) {
 // read, and Y is added in between. X is omitted and Y is returned.
 func TestWritesBetweenTheTwoReads(t *testing.T) {
 	groups := []expiry.Group{oneFamilyGroup(labels("job", "a"), "x", at(0), labels("job", "a", "instance", ""))}
-	set := expiry.Expired(groups, at(60), expiry.ConstantTTL(time.Minute))
+	set := expired(groups, at(60), expiry.ConstantTTL(time.Minute))
 
 	families := []*dto.MetricFamily{
 		gauge("x", 2, []string{"instance", "", "job", "a"}),
@@ -223,7 +229,7 @@ func TestFilterKeepsPushgatewayMetricsWithSharedName(t *testing.T) {
 	groups := []expiry.Group{oneFamilyGroup(labels("job", "worker"), "go_goroutines", at(0), labels("job", "worker", "instance", ""))}
 	families := []*dto.MetricFamily{gauge("go_goroutines", 9, nil, []string{"instance", "", "job", "worker"})}
 
-	got := expiry.Filter(families, expiry.Expired(groups, at(60), expiry.ConstantTTL(time.Minute)))
+	got := expiry.Filter(families, expired(groups, at(60), expiry.ConstantTTL(time.Minute)))
 
 	assertFamilies(t, got, []*dto.MetricFamily{gauge("go_goroutines", 9, nil)})
 }
@@ -254,7 +260,7 @@ func TestFilterRemovesHistogramAsAWhole(t *testing.T) {
 		oneFamilyGroup(labels("job", "b"), "duration_seconds", at(30), labels("job", "b")),
 	}
 
-	got := expiry.Filter([]*dto.MetricFamily{family("a", "b")}, expiry.Expired(groups, at(60), expiry.ConstantTTL(time.Minute)))
+	got := expiry.Filter([]*dto.MetricFamily{family("a", "b")}, expired(groups, at(60), expiry.ConstantTTL(time.Minute)))
 
 	assertFamilies(t, got, []*dto.MetricFamily{family("b")})
 }
@@ -267,7 +273,7 @@ func TestFilterKeepsFamilyOrderAndDropsEmptyFamilies(t *testing.T) {
 		gauge("c", 1, []string{"job", "a"}),
 	}
 
-	got := expiry.Filter(families, expiry.Expired(groups, at(60), expiry.ConstantTTL(time.Minute)))
+	got := expiry.Filter(families, expired(groups, at(60), expiry.ConstantTTL(time.Minute)))
 
 	assertFamilies(t, got, []*dto.MetricFamily{gauge("a", 1, []string{"job", "a"}), gauge("c", 1, []string{"job", "a"})})
 }
@@ -331,5 +337,24 @@ func TestIdentity(t *testing.T) {
 				t.Errorf("equal = %v, want %v", got, tt.equal)
 			}
 		})
+	}
+}
+
+func TestExpiredCountsFamiliesPerGroup(t *testing.T) {
+	groups := []expiry.Group{
+		oneFamilyGroup(labels("job", "a"), "x", at(0), labels("job", "a", "region", "jp"), labels("job", "a", "region", "us")),
+		oneFamilyGroup(labels("job", "b"), "x", at(0), labels("job", "b")),
+		oneFamilyGroup(labels("job", "c"), "x", at(30), labels("job", "c")),
+		{
+			Labels:   labels("job", "d"),
+			Families: []expiry.Family{{Name: "push_time_seconds", WriteTime: at(0), Samples: []map[string]string{labels("job", "d")}}},
+		},
+	}
+	set, families := expiry.Expired(groups, at(60), expiry.ConstantTTL(time.Minute))
+	if families != 2 {
+		t.Errorf("got %d expired families, want 2", families)
+	}
+	if len(set) != 3 {
+		t.Errorf("got %d expired identities, want 3", len(set))
 	}
 }
