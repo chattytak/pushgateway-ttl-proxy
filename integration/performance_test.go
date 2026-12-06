@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +40,9 @@ var performanceSizes = []struct {
 
 const (
 	performanceRuns = 11
+	// regressionLimit is the slowdown against the baseline build at which
+	// the check warns. It does not fail.
+	regressionLimit = 0.10
 	// scrapeLimit is Prometheus's default scrape timeout. A median proxied
 	// scrape of the largest store slower than this fails the check.
 	scrapeLimit = 10 * time.Second
@@ -133,15 +137,24 @@ func median(ds []time.Duration) time.Duration {
 // medians and the relative overhead, and fails only if a proxied scrape of
 // the largest store takes longer than Prometheus's default scrape timeout.
 // It is not a promise to users.
+//
+// If BASELINE_PROXY names a build of the previous version, the test also
+// scrapes through it, alternating with the other runs, and warns when this
+// version is at least regressionLimit slower for any size.
 func TestPerformance(t *testing.T) {
 	pg := startPushgateway(t, nil)
 	p := startProxy(t, pg, "--ttl=1h", "--pushgateway.timeout=60s")
+	var baseline *proxy
+	if path := os.Getenv("BASELINE_PROXY"); path != "" {
+		baseline = startProxyBinary(t, path, pg, "--ttl=1h", "--pushgateway.timeout=60s")
+	}
 	slow := &http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{DisableCompression: true}}
 
 	rows := []string{
-		"| Samples | Generated | Represents | Direct median | Proxied median | Overhead |",
-		"|---:|---:|---|---:|---:|---:|",
+		"| Samples | Generated | Represents | Direct median | Proxied median | Overhead | Baseline median | Change |",
+		"|---:|---:|---|---:|---:|---:|---:|---:|",
 	}
+	var regressions []string
 	for i, size := range performanceSizes {
 		generated := 0
 		for g, body := range controlPlaneBodies(size.samples) {
@@ -155,16 +168,32 @@ func TestPerformance(t *testing.T) {
 		// Warm up connections and caches.
 		timeScrape(t, slow, pg.url+"/metrics")
 		timeScrape(t, slow, p.url+"/metrics")
+		if baseline != nil {
+			timeScrape(t, slow, baseline.url+"/metrics")
+		}
 
-		var direct, proxied []time.Duration
+		var direct, proxied, base []time.Duration
 		for range performanceRuns {
 			direct = append(direct, timeScrape(t, slow, pg.url+"/metrics"))
 			proxied = append(proxied, timeScrape(t, slow, p.url+"/metrics"))
+			if baseline != nil {
+				base = append(base, timeScrape(t, slow, baseline.url+"/metrics"))
+			}
 		}
 		d, pr := median(direct), median(proxied)
 		overhead := float64(pr-d) / float64(d) * 100
-		row := fmt.Sprintf("| %d | %d | %s | %v | %v | %+.0f%% |", size.samples, generated, size.represents,
-			d.Round(100*time.Microsecond), pr.Round(100*time.Microsecond), overhead)
+		baseMedian, change := "-", "-"
+		if baseline != nil {
+			b := median(base)
+			ratio := float64(pr-b) / float64(b)
+			baseMedian, change = b.Round(100*time.Microsecond).String(), fmt.Sprintf("%+.0f%%", ratio*100)
+			if ratio >= regressionLimit {
+				regressions = append(regressions, fmt.Sprintf("%d samples: %v, %s against the previous version's %v",
+					size.samples, pr.Round(100*time.Microsecond), change, b.Round(100*time.Microsecond)))
+			}
+		}
+		row := fmt.Sprintf("| %d | %d | %s | %v | %v | %+.0f%% | %s | %s |", size.samples, generated, size.represents,
+			d.Round(100*time.Microsecond), pr.Round(100*time.Microsecond), overhead, baseMedian, change)
 		rows = append(rows, row)
 		t.Log(row)
 
@@ -172,6 +201,18 @@ func TestPerformance(t *testing.T) {
 			t.Errorf("a proxied scrape of %d samples takes %v, longer than %v: the architecture needs review", size.samples, pr, scrapeLimit)
 		}
 	}
-	writeSummary(t, fmt.Sprintf("### Scrape performance against %s\n\nMedians of %d runs. Overhead is relative to a direct scrape and is not checked.\n\n%s\n",
-		image, performanceRuns, strings.Join(rows, "\n")))
+	for _, r := range regressions {
+		// A GitHub Actions annotation. go test -v passes the line through.
+		fmt.Printf("::warning title=Proxied scrapes at least %.0f%% slower than the previous version::%s\n", regressionLimit*100, r)
+		t.Logf("slower than the previous version: %s", r)
+	}
+	baselineNote := "No baseline build was given."
+	if baseline != nil {
+		baselineNote = fmt.Sprintf("Change compares proxied medians with a build of the previous version, scraped alternately; %.0f%% or more is warned.", regressionLimit*100)
+	}
+	writeSummary(t, fmt.Sprintf("### Scrape performance against %s\n\nMedians of %d runs. Overhead is relative to a direct scrape and is not checked. %s\n\n%s\n",
+		image, performanceRuns, baselineNote, strings.Join(rows, "\n")))
+	if len(regressions) > 0 {
+		writeSummary(t, "\n**Slower than the previous version:**\n\n- "+strings.Join(regressions, "\n- ")+"\n")
+	}
 }
