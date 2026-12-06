@@ -38,6 +38,7 @@ import (
 	webflag "github.com/prometheus/exporter-toolkit/web/kingpinflag"
 
 	"github.com/chattytak/pushgateway-ttl-proxy/internal/expiry"
+	"github.com/chattytak/pushgateway-ttl-proxy/internal/logging"
 	"github.com/chattytak/pushgateway-ttl-proxy/internal/proxy"
 	"github.com/chattytak/pushgateway-ttl-proxy/internal/pushgateway"
 	"github.com/chattytak/pushgateway-ttl-proxy/internal/selfmetrics"
@@ -92,7 +93,10 @@ func run(args []string) int {
 		return 2
 	}
 
-	logger := promslog.New(&logConfig)
+	// Every log record, including those of libraries and of the standard
+	// log package, goes through one handler that bounds its length.
+	logger := slog.New(logging.NewHandler(promslog.New(&logConfig).Handler()))
+	slog.SetDefault(logger)
 	s, err := validate(opts)
 	if err != nil {
 		logger.Error("invalid configuration", "err", err)
