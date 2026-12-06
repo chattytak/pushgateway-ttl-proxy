@@ -48,6 +48,25 @@ Use the stored metric family's `time_stamp` within its push group in `GET /api/v
 
 With a 60-second TTL, posting family A at second 0 and family B to the same group at second 30 leaves only B visible at second 60. At second 90 both are expired. Posting A again with the same value refreshes A. An empty POST leaves the freshness of existing data unchanged. PUT replaces the group's contents according to Pushgateway semantics.
 
+The proxy therefore provides per-family TTL within each push group. It does not expire individual samples or whole groups.
+
+### Why family write timestamps
+
+The proxy does not see writes, because clients push directly to Pushgateway. The write time must come from Pushgateway's stored state. Each signal Pushgateway exposes was considered:
+
+- Sample timestamps cannot carry the write time. Pushgateway [rejects pushes with timestamps](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L223-L246), and Prometheus assigns the scrape time to pushed samples.
+- `push_time_seconds` is per group. Pushgateway [rewrites it on every successful write to the group](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L297). Expiring by it would let a POST of one family refresh every other family in the group.
+- Value changes cannot detect a same-value push, and tracking them would make the proxy stateful.
+- Each stored family has its own write time. A write request [stamps only the families it contains](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L303-L308) with the [time the push was received](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/handler/push.go#L120-L136). PUT first [deletes the group's other families](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L288-L295). The query API exposes this value as the family's [`time_stamp`](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/api/v1/api.go#L124-L147). It is not part of the `/metrics` exposition.
+
+The behaviors in the example above follow directly from this storage model. Because the timestamp is available only from the query API, each scrape reads Pushgateway twice, as described below.
+
+`push_time_seconds` and `push_failure_time_seconds` are stored as families with their own timestamps. The proxy never expires them, so a group whose data has all expired still shows when it was last pushed.
+
+### Clocks
+
+`time_stamp` comes from Pushgateway's clock and is compared with the proxy's clock. Any skew between the two hosts shifts the effective TTL. A sidecar deployment shares the node's clock.
+
 ## Upstream reads
 
 1. On receipt of a scrape, fetch and validate `GET /api/v1/metrics` from Pushgateway. If the request fails or the response is invalid, return HTTP 502.
