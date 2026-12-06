@@ -282,6 +282,96 @@ Validation of the query API response is strict for the fields that freshness dep
 
 An invalid response fails the whole scrape. Guessing would either leak expired data or hide fresh data, while a failed scrape sets `up` to 0 and is noticed.
 
+## Code structure
+
+### Packages
+
+```
+main.go                 startup, flags, logging, signals, server assembly
+internal/
+  expiry/               freshness decision and filtering, pure functions only
+  pushgateway/          upstream requests and response decoding
+  proxy/                HTTP routing and the steps of one scrape
+  selfmetrics/          the proxy's own metrics in their own registry
+```
+
+Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`, `expiry` and `selfmetrics`. `expiry` depends on none of them. It has no clock and no network.
+
+`internal/expiry`:
+
+- `Identity`: a family name and a label set, comparable regardless of label order. The same sample yields the same identity whether it comes from the query API or from protobuf.
+- `TTLFunc func(groupLabels map[string]string, family string) time.Duration`: the TTL lookup from [Configuration](#ttl). The first release always returns `--ttl`.
+- `Expired(groups, now, ttl) Set`: builds the exclusion set from the query API response. It never includes `push_time_seconds` or `push_failure_time_seconds`, and includes nothing when the TTL is 0.
+- `Filter(families, set) families`: removes the metrics in the set and drops families left with no metrics. Pushgateway's `/metrics` never shows an empty family either, because [gathering drops families without metrics](https://github.com/prometheus/client_golang/blob/v1.24.1/prometheus/internal/metric.go#L85-L101).
+
+`internal/pushgateway`:
+
+- `Client` builds the three upstream URLs from `--pushgateway.url`, `--pushgateway.route-prefix` and `--pushgateway.telemetry-path`, and holds a replaceable HTTP client.
+- `QueryAPI(ctx)` reads and validates `/api/v1/metrics` into `Group` values that keep only what freshness needs: group labels, each family's `time_stamp` and each sample's labels.
+- `Metrics(ctx)` reads `/metrics` as delimited protobuf with `escaping=allow-utf-8`.
+- `Ready(ctx)` queries `/-/ready`.
+- Errors distinguish unreachable, non-200, invalid and timed out, which map to 502 or 504 and to the result label of the proxy's own metrics.
+
+`internal/proxy` routes the endpoint table, answers 405 and 404, serves `/-/healthy`, `/-/ready` and `/proxy/metrics`, and runs each scrape. A scrape passes its filtered families to `promhttp.HandlerFor` through a gatherer that returns them.
+
+`main.go` parses flags with kingpin, sets up `promslog` and `version`, validates `--ttl` and the other flags, assembles the parts, listens with exporter-toolkit's `web.ListenAndServe`, and handles signals.
+
+### Goroutines
+
+| Goroutine | Created by | Count | Role | Ends |
+|---|---|---|---|---|
+| main | Go runtime | 1 | Flags, validation, assembly, signals, shutdown and reload | After shutdown |
+| Listener | exporter-toolkit [`ServeMultiple`](https://github.com/prometheus/exporter-toolkit/blob/v0.20.0/web/tls_config.go#L318-L326) | One per `--web.listen-address` | Accepts connections | On `Shutdown` |
+| Connection | net/http, one per connection | One per connection | Reads requests and runs the handler. Each scrape runs entirely here, step by step | When the connection closes |
+| Upstream connection I/O | net/http client internals | One or more per upstream connection | Reads upstream responses | When idle connections close |
+
+The proxy's own code starts no goroutines besides main. A scrape starts none.
+
+### Steps of one scrape
+
+All steps run in the connection's goroutine, in order:
+
+| Step | Action | Part | On failure |
+|---|---|---|---|
+| 1 | Take the receipt time from the clock, once | `proxy` | |
+| 2 | Bound the request context by `--pushgateway.timeout` | `proxy` | |
+| 3 | Take the current upstream HTTP client, once, and use it to the end of the scrape | `pushgateway` | |
+| 4 | Read and validate the query API response | `pushgateway.QueryAPI` | 502 or 504 |
+| 5 | Build the exclusion set | `expiry.Expired` | |
+| 6 | Read the metrics as protobuf | `pushgateway.Metrics` | 502 or 504 |
+| 7 | Remove excluded metrics and empty families | `expiry.Filter` | |
+| 8 | Render with negotiation, escaping and compression | `promhttp.HandlerFor` | Stop sending if writing fails |
+| 9 | Record the outcome in the proxy's own metrics | `selfmetrics` | |
+
+The two upstream reads are sequential, not parallel. Reading the metrics after the query API is what makes [writes between the two reads](#writes-between-the-two-reads) behave as designed. If the metrics read could finish first, a family pushed again in between could be judged fresh while its older values are served.
+
+### Shared state
+
+| State | Written by | Read by | Protection |
+|---|---|---|---|
+| Startup configuration: TTL, URLs, paths | main, at startup only | Every scrape | Never changed after startup |
+| Upstream HTTP client | main, on SIGHUP | Every scrape | Replaced as a whole through an atomic pointer. Scrapes in progress keep the client they took |
+| The proxy's own metrics | Every scrape | `/proxy/metrics` | client_golang metrics are safe for concurrent use |
+| Expired counts of the most recent scrape | Every scrape | `/proxy/metrics` | With concurrent scrapes, the last write wins |
+| Logger | Everything | | `slog` is safe for concurrent use |
+| Per-scrape data: time, query API response, exclusion set, families | One scrape | The same scrape | Never leaves its goroutine, so no locks are needed |
+
+`expiry` holds no shared state. Any number of concurrent scrapes needs no locks in it.
+
+### Signals
+
+| Signal | Sequence |
+|---|---|
+| SIGTERM, SIGINT | Call `Shutdown` with a context bounded by `--pushgateway.timeout`. Listeners close, scrapes in progress finish, and the process exits. If the time runs out, remaining connections are closed and the process exits |
+| SIGHUP | Read `--pushgateway.http-config-file`, build a new client and swap it in, then close the old client's idle connections. If the file is invalid, log the error and change nothing |
+
+### Tests by package
+
+- `expiry`: most unit tests, including the TTL boundary, a TTL of 0, writes between the two reads, and the same `/metrics` output from different pushes. They call the functions directly with a fixed time.
+- `pushgateway`: validation and error classification against an `httptest` server.
+- `proxy`: routing, status codes and the fixed receipt time against a fake upstream.
+- Integration tests live in their own directory and use the official Pushgateway image.
+
 ## Compatibility and verification
 
 The proxy renders responses with its own copy of the client library. When Pushgateway is built with a newer library or changes its `/metrics` handler options, the two can differ in the rendering layer only: which formats are offered, name escaping and content encodings. The data itself always comes from the running Pushgateway. Updating the proxy's client library and matching Pushgateway's handler options brings the proxy up to date.
