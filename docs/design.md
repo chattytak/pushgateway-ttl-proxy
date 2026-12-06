@@ -29,10 +29,12 @@ sequenceDiagram
 
     Note over T: Identify expired metrics
 
-    T->>G: ② GET /metrics
-    G-->>T: Original metrics
+    T->>G: ② GET /metrics (protobuf, unescaped names)
+    G-->>T: Stored metric families
 
-    Note over T: Filter expired metrics
+    Note over T: Omit expired samples
+
+    Note over T: Encode per Prometheus's Accept
 
     T-->>P: Filtered metrics
     deactivate T
@@ -71,9 +73,32 @@ The behaviors in the example above follow directly from this storage model. Beca
 
 1. On receipt of a scrape, fetch and validate `GET /api/v1/metrics` from Pushgateway. If the request fails or the response is invalid, return HTTP 502.
 2. For each expired pushed family in its group, record the identities of its samples using the family name and complete sample labels. Compare labels independently of order. Freeze this exclusion set for the request.
-3. Fetch upstream `GET /metrics` and serve its payload, omitting only matching entries. Apply the decision to the entire histogram or summary for a matching label set. Pass through identities absent from the exclusion set, including newly added series.
+3. Fetch upstream `GET /metrics` as delimited protobuf with unescaped names (`escaping=allow-utf-8`), regardless of what the scraper accepts. If the request fails or the response cannot be decoded, return HTTP 502.
+4. Omit the metrics that match the exclusion set. A histogram or summary is one metric per label set, so the decision applies to it as a whole. Pass through identities absent from the exclusion set, including newly added series.
+5. Serve the remaining families with the Prometheus client library's HTTP handler, configured as Pushgateway configures its own `/metrics` handler. The handler negotiates the exposition format, name escaping and content encoding from the scraper's request.
 
-Always pass through Pushgateway's own process metrics and its generated `push_time_seconds` and `push_failure_time_seconds` when upstream exposes them, including after every pushed data family in a group has expired. The filter uses only family write timestamps for freshness.
+Pushgateway's own process metrics and its generated `push_time_seconds` and `push_failure_time_seconds` are never in the exclusion set, so they always pass through, including after every pushed data family in a group has expired. The filter uses only family write timestamps for freshness.
+
+### Why protobuf upstream
+
+Protobuf is not one exposition format among several. It is the form Pushgateway stores.
+
+- Pushgateway decodes every push, [protobuf or text](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/handler/push.go#L90-L119), into `dto.MetricFamily`, the Go type generated from Prometheus's protobuf definition, and [stores it unchanged](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/interface.go#L150-L164).
+- Pushgateway's `/metrics` [passes the stored families, together with its own process metrics, to the client library's HTTP handler](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/main.go#L107-L121). Every exposition format is rendered from those families on each scrape.
+- Delimited protobuf with unescaped names is those families as stored. Other formats are renderings that can drop data. For example, the text format has no representation for native histograms and escapes names that are not valid legacy names.
+
+```
+                ┌─ protobuf, unescaped  … the stored families as they are
+stored families ┼─ text 0.0.4           … rendered; drops native histograms, escapes names
+(dto)           ├─ text 1.0.0           … rendered
+                └─ future formats       … rendered from the same families
+```
+
+Reading protobuf therefore gives the proxy a copy of the stored families. Names match the query API without escaping rules. Nothing is decoded from a lossy rendering and re-encoded. The proxy then renders the response the same way Pushgateway does, after removing expired samples. A format that Pushgateway adds later is another rendering of the same families. It carries nothing that protobuf lacks, and the proxy serves it once its client library supports it.
+
+The fixed protobuf read applies only between the proxy and Pushgateway. The scraper still receives whatever format its Accept header negotiates, within the formats the proxy's client library supports.
+
+This design depends on two properties of Pushgateway: it stores `dto.MetricFamily`, and it exposes it as protobuf.
 
 ### Writes between the two reads
 
@@ -82,7 +107,11 @@ Test with a barrier between the upstream requests. Start with an expired sample 
 
 ## Compatibility and verification
 
+The proxy renders responses with its own copy of the client library. When Pushgateway is built with a newer library or changes its `/metrics` handler options, the two can differ in the rendering layer only: which formats are offered, name escaping and content encodings. The data itself always comes from the running Pushgateway. Updating the proxy's client library and matching Pushgateway's handler options brings the proxy up to date.
+
 At the start of implementation, select one stable release of official Prometheus Pushgateway and record its exact tag in the integration tests. Use direct scrapes of that release as the reference for the first proxy release. Use k0s as a deployment test environment.
+
+In addition, run the same comparison on a schedule against the latest Pushgateway release. A difference there means the rendering layer has drifted from upstream and the proxy's client library or handler options need updating.
 
 Run direct and proxied scrapes with identical Accept and Accept-Encoding headers against the same pushed dataset. Compare negotiated formats and content encodings, then compare decoded metrics, allowing for upstream process metrics that change between scrapes. Ignore sample ordering and differences in compressed bytes. With all data fresh, preserve every series. With expired data, the only omissions should be the matching expired samples.
 
@@ -93,4 +122,4 @@ Verify partial POSTs, same-value refreshes, empty POSTs, full replacements, the 
 ## Upstream references
 
 - [Pushgateway API and grouping semantics](https://github.com/prometheus/pushgateway#api)
-- [Metric family and timestamp storage](https://github.com/prometheus/pushgateway/blob/fc4e3059/storage/diskmetricstore.go)
+- [Metric family and timestamp storage](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go)
