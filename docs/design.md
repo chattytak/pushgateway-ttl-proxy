@@ -151,6 +151,8 @@ They are served at `/proxy/metrics` under `--web.route-prefix`, on the same list
 
 The proxy's metrics live in their own registry. They never appear in the proxied metrics, and Pushgateway's metrics never appear at `/proxy/metrics`.
 
+This layout differs from common Prometheus practice. Exporters such as blackbox_exporter and snmp_exporter serve their own metrics at `/metrics` and the data they fetch at another path, and kube-state-metrics serves its own metrics at `/metrics` on a separate port. The proxy keeps the proxied data at `/metrics` so that it can replace a Pushgateway scrape target without changing `metrics_path`. It cannot mix its own metrics into that output as Pushgateway does, because the proxied data already contains Pushgateway's `go_*` and `process_*` metrics, and the proxy's would duplicate them without any distinguishing label. A separate port would need a second set of listener, TLS and authentication flags beyond those exporter-toolkit registers.
+
 ## Lifecycle
 
 At startup, the proxy validates its flags and configuration files and exits on any error. It starts even if Pushgateway is unreachable. `/-/ready` reports that state.
