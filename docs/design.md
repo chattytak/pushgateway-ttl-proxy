@@ -208,7 +208,7 @@ With `--persistence.file`, Pushgateway [writes the store, including each family'
 ## Upstream reads
 
 1. On receipt of a scrape, fetch and validate `GET /api/v1/metrics` from Pushgateway. If the request fails or the response is invalid, fail the scrape as described in [Errors](#errors).
-2. For each expired pushed family in its group, record the identities of its samples using the family name and complete sample labels. Compare labels independently of order. Freeze this exclusion set for the request.
+2. For each expired pushed family in its group, record the identities of its samples using the family name and complete sample labels. Compare labels independently of order, and ignore labels with an empty value, which Prometheus treats as absent. Freeze this exclusion set for the request.
 3. Fetch upstream `GET /metrics` as delimited protobuf with unescaped names (`escaping=allow-utf-8`), regardless of what the scraper accepts. If the request fails or the response cannot be decoded, fail the scrape as described in [Errors](#errors).
 4. Omit the metrics that match the exclusion set. A histogram or summary is one metric per label set, so the decision applies to it as a whole. Pass through identities absent from the exclusion set, including newly added series.
 5. Serve the remaining families with the Prometheus client library's HTTP handler, configured as Pushgateway configures its own `/metrics` handler. The handler negotiates the exposition format, name escaping and content encoding from the scraper's request.
@@ -297,11 +297,12 @@ internal/
   selfmetrics/          the proxy's own metrics in their own registry
 ```
 
-Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`, `expiry` and `selfmetrics`. `expiry` depends on none of them. It has no clock and no network.
+Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`, `expiry` and `selfmetrics`. `pushgateway` also uses `expiry`, whose `Group` type it returns. `expiry` depends on none of them. It has no clock and no network.
 
 `internal/expiry`:
 
-- `Identity`: a family name and a label set, comparable regardless of label order. The same sample yields the same identity whether it comes from the query API or from protobuf.
+- `Group`: a push group from the query API, reduced to its group labels and, for each family, the name, `time_stamp` and each sample's labels.
+- `Identity`: a family name and a label set, comparable regardless of label order. Labels with an empty value are ignored, because Prometheus [treats an empty label value as an absent label](https://prometheus.io/docs/concepts/data_model/#metric-names-and-labels). The same sample yields the same identity whether it comes from the query API or from protobuf.
 - `TTLFunc func(groupLabels map[string]string, family string) time.Duration`: the TTL lookup from [Configuration](#ttl). The first release always returns `--ttl`.
 - `Expired(groups, now, ttl) Set`: builds the exclusion set from the query API response. It never includes `push_time_seconds` or `push_failure_time_seconds`, and includes nothing when the TTL is 0.
 - `Filter(families, set) families`: removes the metrics in the set and drops families left with no metrics. Pushgateway's `/metrics` never shows an empty family either, because [gathering drops families without metrics](https://github.com/prometheus/client_golang/blob/v1.24.1/prometheus/internal/metric.go#L85-L101).
@@ -309,7 +310,7 @@ Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`,
 `internal/pushgateway`:
 
 - `Client` builds the three upstream URLs from `--pushgateway.url`, `--pushgateway.route-prefix` and `--pushgateway.telemetry-path`, and holds a replaceable HTTP client.
-- `QueryAPI(ctx)` reads and validates `/api/v1/metrics` into `Group` values that keep only what freshness needs: group labels, each family's `time_stamp` and each sample's labels.
+- `QueryAPI(ctx)` reads and validates `/api/v1/metrics` into `expiry.Group` values that keep only what freshness needs: group labels, each family's `time_stamp` and each sample's labels.
 - `Metrics(ctx)` reads `/metrics` as delimited protobuf with `escaping=allow-utf-8`.
 - `Ready(ctx)` queries `/-/ready`.
 - Errors distinguish unreachable, non-200, invalid and timed out, which map to 502 or 504 and to the result label of the proxy's own metrics.
