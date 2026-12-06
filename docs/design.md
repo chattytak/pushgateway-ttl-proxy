@@ -40,6 +40,83 @@ sequenceDiagram
     deactivate T
 ```
 
+### Components and libraries
+
+The proxy's own code is the expiry decision and filter, and the glue between upstream libraries. Everything that parses, validates, renders or escapes data from outside comes from the Go standard library or the Prometheus libraries that Pushgateway and Prometheus themselves use:
+
+```mermaid
+flowchart LR
+    S([Prometheus<br/>scraper])
+    G([Pushgateway])
+
+    subgraph proxy [pushgateway-ttl-proxy]
+        direction LR
+
+        subgraph ingress [Ingress: requests from scrapers]
+            direction TB
+            WEB["net/http server<br/>+ exporter-toolkit web<br/>listen, TLS, basic auth, rate limit"]:::upstream
+            ROUTE["proxy<br/>routing, 405 and 404,<br/>steps of a scrape"]:::own
+            NEG["client_golang promhttp<br/>Accept, Accept-Encoding, name[]<br/>render and compress"]:::upstream
+        end
+
+        subgraph core [Expiry]
+            direction TB
+            EXP["expiry<br/>freshness decision<br/>and filter"]:::own
+        end
+
+        subgraph egress [Egress: reads from Pushgateway]
+            direction TB
+            PG["pushgateway<br/>fixed URLs and headers,<br/>query API validation"]:::own
+            HC["common/config<br/>HTTP client, http_config"]:::upstream
+            JSON["encoding/json<br/>query API"]:::stdlib
+            PB["common/expfmt + client_model<br/>protobuf /metrics"]:::upstream
+        end
+
+        subgraph support [Logs, flags and own metrics]
+            direction TB
+            LOG["logging<br/>length bound"]:::own
+            SLOG["common/promslog + log/slog<br/>levels, format, escaping"]:::upstream
+            FLAGS["kingpin + exporter-toolkit<br/>+ promslog flag helpers"]:::upstream
+            SELF["selfmetrics<br/>metric definitions"]:::own
+            REG["client_golang registry<br/>and collectors"]:::upstream
+        end
+    end
+
+    S -- GET --> WEB --> ROUTE
+    ROUTE -- "query API, then /metrics" --> PG
+    PG --> HC -- GET --> G
+    G -. JSON .-> JSON -.-> PG
+    G -. protobuf .-> PB -.-> PG
+    PG -. "groups, families" .-> EXP
+    ROUTE --> EXP
+    EXP -- "remaining families" --> NEG -- response --> S
+    LOG --> SLOG
+    SELF --> REG
+
+    classDef own fill:#ffe0b2,stroke:#e65100,color:#000
+    classDef upstream fill:#bbdefb,stroke:#0d47a1,color:#000
+    classDef stdlib fill:#e0e0e0,stroke:#424242,color:#000
+```
+
+Orange boxes are the proxy's own code, blue boxes are Prometheus libraries, and grey boxes are the Go standard library.
+
+| Part | Upstream code that does the work | The proxy's own code |
+|---|---|---|
+| Listening, TLS, authentication, rate limits | `net/http`, `prometheus/exporter-toolkit`, as in Pushgateway | Sets `ReadHeaderTimeout` |
+| Routing | | `internal/proxy`: the endpoint table, 405 and 404 |
+| Reading the scraper's request | `client_golang/promhttp`, as in Pushgateway: Accept, Accept-Encoding and `name[]` | None. The proxy reads no request header or parameter itself |
+| Requests to Pushgateway | `prometheus/common/config` HTTP client, configured by `http_config` as in Prometheus | `internal/pushgateway`: the three fixed URLs and headers, and the classification of failures |
+| Query API | `encoding/json` | The validation of the fields that freshness depends on |
+| `/metrics` | `prometheus/common/expfmt` and `client_model`: protobuf decoding and name validation | Checks the content type |
+| Expiry | | `internal/expiry`: identities, the freshness decision and the filter |
+| Rendering the response | `client_golang/promhttp.HandlerFor` with Pushgateway's options: formats, escaping, compression | Hands it the remaining families |
+| Logs | `prometheus/common/promslog` on `log/slog`, as in Pushgateway: levels, formats, escaping | `internal/logging`: the length bound |
+| Flags | `kingpin` with the helpers from exporter-toolkit and promslog, as in Pushgateway | The proxy's own flags and their validation |
+| Own metrics | `client_golang` registry and the Go, process and build-info collectors | `internal/selfmetrics`: the proxy's metric definitions |
+| Version | `prometheus/common/version`, as in Pushgateway | None |
+
+A flaw in any upstream part is fixed upstream and reaches the proxy through a dependency update, as described in [Threat model](#threat-model).
+
 ## Pushgateway's data model
 
 The proxy's behavior follows from how Pushgateway stores pushes and how it exposes them in two different shapes. This section names the parts and shows which time applies to which part. The rest of this document uses these terms.
