@@ -1,0 +1,80 @@
+version: 2
+
+project_name: pushgateway-ttl-proxy
+
+before:
+  hooks:
+    # Licenses and notices of the dependencies embedded in the binary, and of
+    # the Go standard library.
+    - rm -rf third_party
+    - go run github.com/google/go-licenses/v2@v2.0.1 save . --save_path=third_party --ignore github.com/chattytak/pushgateway-ttl-proxy
+    - mkdir -p third_party/go
+    - sh -c 'cp "$(go env GOROOT)/LICENSE" third_party/go/LICENSE'
+
+builds:
+  - id: pushgateway-ttl-proxy
+    main: .
+    binary: pushgateway-ttl-proxy
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -X github.com/prometheus/common/version.Version={{ .Version }}
+      - -X github.com/prometheus/common/version.Revision={{ .FullCommit }}
+      - -X github.com/prometheus/common/version.Branch={{ .Branch }}
+      - -X github.com/prometheus/common/version.BuildUser=goreleaser
+      - -X github.com/prometheus/common/version.BuildDate={{ time "20060102-15:04:05" }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats:
+      - tar.gz
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+      - CHANGELOG.md
+      - third_party/**/*
+
+checksum:
+  name_template: sha256sums.txt
+
+sboms:
+  - artifacts: archive
+
+dockers_v2:
+  - images:
+      - ghcr.io/chattytak/pushgateway-ttl-proxy
+    tags:
+      - "v{{ .Version }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    extra_files:
+      - LICENSE
+      - NOTICE
+      - third_party
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    annotations:
+      "org.opencontainers.image.title": "{{ .ProjectName }}"
+      "org.opencontainers.image.description": "A read-only scrape proxy for Prometheus Pushgateway that omits metric families older than a configured TTL"
+      "org.opencontainers.image.version": "{{ .Version }}"
+      "org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "org.opencontainers.image.source": "https://github.com/chattytak/pushgateway-ttl-proxy"
+      "org.opencontainers.image.licenses": "Apache-2.0"
+      "org.opencontainers.image.created": "{{ .Date }}"
+
+changelog:
+  # Release notes come from CHANGELOG.md.
+  disable: true
+
+release:
+  github:
+    owner: chattytak
+    name: pushgateway-ttl-proxy
