@@ -494,11 +494,12 @@ Version numbers do not track Pushgateway, because the proxy needs its own fix re
 - GoReleaser builds the binaries with version information from `prometheus/common/version`, the archives, the checksums, the images with `dockers_v2`, and an SBOM for each archive with Syft.
 - A release starts when a `v*` tag is pushed. The release workflow alone receives `packages: write` and publishes with `GITHUB_TOKEN`. No other secret is needed. GHCR packages created this way inherit the repository's public visibility, and public images can be pulled anonymously.
 - `actions/attest` creates build provenance attestations for the archives and the image. Users verify them with `gh attestation verify`.
-- `CHANGELOG.md` is written by hand. Changes that touch the compatibility promises are called out.
+- `CHANGELOG.md` is written by hand. Changes collect under "Unreleased", and the maintainer renames that heading to the version before tagging. The release workflow takes the release notes from that version's section and fails if there is none. Changes that touch the compatibility promises are called out.
+- The release workflow uses GoReleaser 2.x, the latest within that major version, and installs Syft, QEMU and Buildx for the SBOMs and the multi-architecture image. The image is pinned to the base image digest in the `Dockerfile`, which Dependabot updates.
 
 ### License notices in artifacts
 
-Go embeds dependencies in the binary, so every archive and image ships the licenses and `NOTICE` files of the dependencies it includes, collected with `go-licenses save`, alongside the project's own `LICENSE` and `NOTICE`.
+Go embeds dependencies in the binary, so every archive and image ships the licenses and `NOTICE` files of the dependencies it includes, collected with `go-licenses save`, alongside the project's own `LICENSE` and `NOTICE`. `go-licenses` skips the Go standard library, which is also compiled in, so the build adds Go's own `LICENSE`. Archives carry them under `third_party/` and the image under `/licenses/`.
 
 ## Deployment documentation
 
