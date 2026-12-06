@@ -419,6 +419,8 @@ For each size, the check repeats direct and proxied scrapes, takes the medians a
 
 The check is added together with the integration tests, right after the first pull request that makes the whole scrape path work, so that the architecture is measured as early as possible. It takes about ten seconds, so it runs on every pull request. The failure condition applies to the median of the proxied scrapes. The first measurement, on a development machine, took a median of 0.17 seconds directly and 0.42 seconds through the proxy for the largest store.
 
+Each run also builds the previous version, the base of a pull request or the commit before a push to `main`, and scrapes through it alternately with the other runs. If the proxied median of any size is at least 10% slower than the previous version's, the job emits a warning annotation and lists it in the job summary, without failing. Alternating runs on the same machine keeps the comparison fair, and comparing a build with itself stays within a few percent. If the previous version cannot be built, the comparison is skipped with a warning.
+
 ### Unit tests
 
 The freshness decision takes the scrape's receipt time as an input. Unit tests supply it directly instead of waiting.
