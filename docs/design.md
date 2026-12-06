@@ -56,6 +56,42 @@ The value uses Go duration syntax, as parsed by [`time.ParseDuration`](https://p
 
 The first release applies this one TTL to every family. Later releases may add overrides that select a different TTL, including 0, by grouping labels. To allow that without breaking existing configurations, the freshness decision looks up the TTL for each family from its group's labels and its name, and `--ttl` keeps its meaning as the TTL for families that no override matches.
 
+### Pushgateway connection
+
+The upstream flags mirror Pushgateway's own flags, so their values can be copied from Pushgateway's command line:
+
+| Proxy flag | Pushgateway flag | Default |
+|---|---|---|
+| `--pushgateway.url` | none: scheme, host and port only, without a path | required |
+| `--pushgateway.route-prefix` | `--web.route-prefix` | empty |
+| `--pushgateway.telemetry-path` | `--web.telemetry-path` | `/metrics` |
+
+The proxy builds upstream paths the way Pushgateway registers them: the metrics path joins the route prefix and the telemetry path, and `/api/v1/metrics` and `/-/ready` follow the route prefix. When Pushgateway's `--web.route-prefix` is unset, Pushgateway takes the prefix from the path of `--web.external-url`. Set `--pushgateway.route-prefix` to the prefix in effect.
+
+`--pushgateway.timeout` bounds all upstream requests of one scrape. The default is 10 seconds, the same as Prometheus's default scrape timeout. When it expires, the scrape fails with 504. The proxy does not read `X-Prometheus-Scrape-Timeout-Seconds`, because that would interpret client input. A later release may honor it behind an opt-in flag.
+
+`--pushgateway.http-config-file` optionally names a YAML file in the format of Prometheus's `http_config`, loaded with the `HTTPClientConfig` type from `prometheus/common`. It covers TLS, custom CAs, client certificates and basic authentication for a protected Pushgateway, with secrets read from files. No new configuration format is introduced.
+
+The proxy never retries an upstream request. The next scrape is the retry. Retrying inside the proxy would lengthen scrapes and multiply load on Pushgateway when it is already struggling.
+
+Upstream responses have no size limit. A limit would turn a large but valid store into failed scrapes. Memory use grows with the store and is measured as part of the verification below.
+
+Connections to Pushgateway are reused with the Go HTTP client's defaults.
+
+### Listening
+
+The listening flags also mirror Pushgateway's:
+
+| Proxy flag | Pushgateway flag | Default |
+|---|---|---|
+| `--web.listen-address` | `--web.listen-address` | `:10091` |
+| `--web.route-prefix` | `--web.route-prefix` | empty |
+| `--web.telemetry-path` | `--web.telemetry-path` | `/metrics` |
+
+Pushgateway listens on `:9091` by default, so the proxy cannot share that port as a sidecar. Port 10091 is not listed in the [Prometheus default port allocations](https://github.com/prometheus/prometheus/wiki/Default-port-allocations) as of November 2026, and it avoids 9092, which that list keeps unallocated because of Kafka. The project does not register a port there.
+
+Pushgateway gets its listening flags from `prometheus/exporter-toolkit`, which also provides `--web.config.file` for TLS and authentication on the listening side. Whether the proxy adopts it is decided with the proxy's own security settings.
+
 ## HTTP endpoints
 
 The proxy is read-only and serves only what scrapers need from Pushgateway:
@@ -66,7 +102,7 @@ The proxy is read-only and serves only what scrapers need from Pushgateway:
 | `/-/healthy` | GET, HEAD | 200 while the proxy can respond. Does not contact Pushgateway |
 | `/-/ready` | GET, HEAD | 200 if Pushgateway's `/-/ready` returns 200, otherwise 503 |
 
-The flag name matches Pushgateway's own `--web.telemetry-path`.
+All paths are under `--web.route-prefix`, as in Pushgateway.
 
 Any other method on any path returns 405 with `Allow: GET, HEAD` and a body stating that the proxy is read-only and that pushes go to Pushgateway. GET or HEAD on any other path returns 404. This covers Pushgateway's push API, its web UI, `/api/v1/*`, `/debug/pprof/*` and `/-/quit`. The web UI embeds stored data that cannot be filtered and offers deletion. Anyone who needs these goes to Pushgateway directly.
 
