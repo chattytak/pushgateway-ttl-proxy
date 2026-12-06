@@ -44,6 +44,8 @@ sequenceDiagram
 
 Keep the implementation to the minimum necessary to provide TTL, using the Go standard library and upstream Prometheus libraries.
 
+The one exception is `github.com/alecthomas/kingpin/v2` for command-line flags. The flag helpers in `prometheus/exporter-toolkit` and `prometheus/common/promslog` require it. Using them keeps the proxy's flags identical to Pushgateway's in names, defaults and parsing, and lets upstream changes to those flags arrive with a dependency update.
+
 ## Configuration
 
 ### TTL
@@ -90,7 +92,11 @@ The listening flags also mirror Pushgateway's:
 
 Pushgateway listens on `:9091` by default, so the proxy cannot share that port as a sidecar. Port 10091 is not listed in the [Prometheus default port allocations](https://github.com/prometheus/prometheus/wiki/Default-port-allocations) as of November 2026, and it avoids 9092, which that list keeps unallocated because of Kafka. The project does not register a port there.
 
-Pushgateway gets its listening flags from `prometheus/exporter-toolkit`, which also provides `--web.config.file` for TLS and authentication on the listening side. Whether the proxy adopts it is decided with the proxy's own security settings.
+Pushgateway gets its listening flags from `prometheus/exporter-toolkit`, and so does the proxy. This adds `--web.config.file`, which enables TLS and basic authentication on the listening side in the same format as Pushgateway and the exporters, and `--web.systemd-socket` on Linux. `--web.listen-address` can be repeated to listen on several addresses.
+
+When users are configured, exporter-toolkit [wraps the whole server handler](https://github.com/prometheus/exporter-toolkit/blob/v0.20.0/web/tls_config.go#L406-L429) and [requires basic authentication on every path](https://github.com/prometheus/exporter-toolkit/blob/v0.20.0/web/handler.go#L90-L145), including `/-/healthy`, `/-/ready` and `/proxy/metrics`. Pushgateway behaves the same way. Probes then need credentials.
+
+Log flags come from `promslog` in the same way. These helpers register flags with `kingpin`, which Pushgateway also uses.
 
 ## HTTP endpoints
 
