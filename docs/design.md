@@ -101,9 +101,9 @@ The behaviors in the example above follow directly from this storage model. Beca
 
 ## Upstream reads
 
-1. On receipt of a scrape, fetch and validate `GET /api/v1/metrics` from Pushgateway. If the request fails or the response is invalid, return HTTP 502.
+1. On receipt of a scrape, fetch and validate `GET /api/v1/metrics` from Pushgateway. If the request fails or the response is invalid, fail the scrape as described in [Errors](#errors).
 2. For each expired pushed family in its group, record the identities of its samples using the family name and complete sample labels. Compare labels independently of order. Freeze this exclusion set for the request.
-3. Fetch upstream `GET /metrics` as delimited protobuf with unescaped names (`escaping=allow-utf-8`), regardless of what the scraper accepts. If the request fails or the response cannot be decoded, return HTTP 502.
+3. Fetch upstream `GET /metrics` as delimited protobuf with unescaped names (`escaping=allow-utf-8`), regardless of what the scraper accepts. If the request fails or the response cannot be decoded, fail the scrape as described in [Errors](#errors).
 4. Omit the metrics that match the exclusion set. A histogram or summary is one metric per label set, so the decision applies to it as a whole. Pass through identities absent from the exclusion set, including newly added series.
 5. Serve the remaining families with the Prometheus client library's HTTP handler, configured as Pushgateway configures its own `/metrics` handler. The handler negotiates the exposition format, name escaping and content encoding from the scraper's request.
 
@@ -144,6 +144,28 @@ This design depends on two properties of Pushgateway: it stores `dto.MetricFamil
 
 The exclusion set depends only on the query API response and the scrape's receipt time. The metrics read never changes it. If sample X is expired at the first read and is pushed again before the second read, this scrape omits X, even if its value changed. A new label set Y added in between is returned. The next scrape shows X if its refresh is within TTL. A family just inside its TTL at request receipt stays included, however long the reads take.
 
+### Errors
+
+Prometheus treats any status other than 200 as a failed scrape and shows the status in the error. The status codes therefore tell a person what failed, not Prometheus what to do.
+
+| Situation | Status |
+|---|---|
+| Pushgateway is unreachable, returns a status other than 200, or returns a response that cannot be decoded or fails validation | 502 |
+| A request to Pushgateway times out | 504 |
+
+503 is used only by `/-/ready`.
+
+Error bodies are short fixed messages, such as `upstream metrics read failed`. Upstream response bodies, addresses and other details go to the log only, so the proxy does not expose Pushgateway internals.
+
+The proxy completes both upstream reads and the filtering before it writes the first byte of the response. Every upstream failure is therefore reflected in the status code. When the scraper disconnects, the proxy cancels its outstanding upstream requests.
+
+Validation of the query API response is strict for the fields that freshness depends on and ignores everything else:
+
+- The response is invalid if `status` is not `success`, if a family in a group has a missing or unparsable `time_stamp`, or if a sample has no labels.
+- Unknown keys, including any that later Pushgateway releases add, are ignored.
+
+An invalid response fails the whole scrape. Guessing would either leak expired data or hide fresh data, while a failed scrape sets `up` to 0 and is noticed.
+
 ## Compatibility and verification
 
 The proxy renders responses with its own copy of the client library. When Pushgateway is built with a newer library or changes its `/metrics` handler options, the two can differ in the rendering layer only: which formats are offered, name escaping and content encodings. The data itself always comes from the running Pushgateway. Updating the proxy's client library and matching Pushgateway's handler options brings the proxy up to date.
@@ -156,7 +178,7 @@ The tests need no Prometheus server. Go test code pushes metrics to Pushgateway,
 
 Tests that need expired data use a short TTL and wait well past it. They do not depend on exact timing.
 
-Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
+Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Check the error statuses, including 504 on an upstream timeout, and that error bodies carry no upstream details. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
 
 ### Unit tests
 
