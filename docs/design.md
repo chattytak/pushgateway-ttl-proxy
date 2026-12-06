@@ -56,6 +56,24 @@ The value uses Go duration syntax, as parsed by [`time.ParseDuration`](https://p
 
 The first release applies this one TTL to every family. Later releases may add overrides that select a different TTL, including 0, by grouping labels. To allow that without breaking existing configurations, the freshness decision looks up the TTL for each family from its group's labels and its name, and `--ttl` keeps its meaning as the TTL for families that no override matches.
 
+## HTTP endpoints
+
+The proxy is read-only and serves only what scrapers need from Pushgateway:
+
+| Path | Methods | Behavior |
+|---|---|---|
+| `--web.telemetry-path` (default `/metrics`) | GET, HEAD | Pushgateway's metrics with expired samples omitted |
+| `/-/healthy` | GET, HEAD | 200 while the proxy can respond. Does not contact Pushgateway |
+| `/-/ready` | GET, HEAD | 200 if Pushgateway's `/-/ready` returns 200, otherwise 503 |
+
+The flag name matches Pushgateway's own `--web.telemetry-path`.
+
+Any other method on any path returns 405 with `Allow: GET, HEAD` and a body stating that the proxy is read-only and that pushes go to Pushgateway. GET or HEAD on any other path returns 404. This covers Pushgateway's push API, its web UI, `/api/v1/*`, `/debug/pprof/*` and `/-/quit`. The web UI embeds stored data that cannot be filtered and offers deletion. Anyone who needs these goes to Pushgateway directly.
+
+Requests from scrapers never reach Pushgateway. The proxy's upstream requests use fixed paths and headers. Client input is interpreted only by the client library's handler, which reads the Accept and Accept-Encoding headers and the `name[]` query parameter.
+
+Later releases may serve read-only API paths where TTL has a clear meaning: `GET /api/v1/metrics` with expired families removed, and `GET /api/v1/status` passed through.
+
 ## Freshness
 
 Use the stored metric family's `time_stamp` within its push group in `GET /api/v1/metrics`. A family expires when its age is greater than or equal to the configured TTL. A TTL of 0 disables expiry. All samples written as part of that family in the group share its expiry. Capture the proxy's clock when it receives the scrape request. Use that time for every TTL comparison in the scrape.
@@ -138,7 +156,7 @@ The tests need no Prometheus server. Go test code pushes metrics to Pushgateway,
 
 Tests that need expired data use a short TTL and wait well past it. They do not depend on exact timing.
 
-Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
+Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
 
 ### Unit tests
 
