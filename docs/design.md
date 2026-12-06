@@ -44,9 +44,21 @@ sequenceDiagram
 
 Keep the implementation to the minimum necessary to provide TTL, using the Go standard library and upstream Prometheus libraries.
 
+## Configuration
+
+### TTL
+
+`--ttl` is required. The proxy refuses to start without it, so expiry is never disabled by omission.
+
+The value uses Go duration syntax, as parsed by [`time.ParseDuration`](https://pkg.go.dev/time#ParseDuration): for example `90s`, `2m` or `1h30m`. There is no day unit, so one day is `24h`. A number without a unit is rejected, except `0`.
+
+`--ttl=0` disables expiry. The proxy then serves everything Pushgateway stores, as a direct scrape would. A negative value is rejected at startup.
+
+The first release applies this one TTL to every family. Later releases may add overrides that select a different TTL, including 0, by grouping labels. To allow that without breaking existing configurations, the freshness decision looks up the TTL for each family from its group's labels and its name, and `--ttl` keeps its meaning as the TTL for families that no override matches.
+
 ## Freshness
 
-Use the stored metric family's `time_stamp` within its push group in `GET /api/v1/metrics`. A family expires when its age is greater than or equal to the configured TTL. All samples written as part of that family in the group share its expiry. Capture the proxy's clock when it receives the scrape request. Use that time for every TTL comparison in the scrape.
+Use the stored metric family's `time_stamp` within its push group in `GET /api/v1/metrics`. A family expires when its age is greater than or equal to the configured TTL. A TTL of 0 disables expiry. All samples written as part of that family in the group share its expiry. Capture the proxy's clock when it receives the scrape request. Use that time for every TTL comparison in the scrape.
 
 With a 60-second TTL, posting family A at second 0 and family B to the same group at second 30 leaves only B visible at second 60. At second 90 both are expired. Posting A again with the same value refreshes A. An empty POST leaves the freshness of existing data unchanged. PUT replaces the group's contents according to Pushgateway semantics.
 
@@ -133,6 +145,8 @@ Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the s
 The freshness decision takes the scrape's receipt time as an input. Unit tests supply it directly instead of waiting.
 
 - A family whose age equals the TTL is expired. A family just under the TTL is kept.
+- With a TTL of 0, nothing expires, however old the family is.
+- A missing or negative `--ttl`, or a value without a unit other than `0`, stops the proxy at startup.
 - Within one scrape, every family is judged against the same receipt time.
 - Two groups with the same family name: with a 60-second TTL, write backup_files for cp-1 at second 0 and for cp-2 at second 30. At second 60, only the cp-2 sample remains in that family, with its original value, labels and type.
 - The same `/metrics` output from different pushes: one group holding `backup_files` for `region="jp"` and `region="us"`, versus a `jp` sample in `{job="backup", instance="cp-1"}` and an unlabeled sample in `{job="backup", instance="cp-1", region="us"}`. With the `us` group written later, only the second layout keeps `us` after `jp` expires.
