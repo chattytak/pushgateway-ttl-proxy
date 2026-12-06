@@ -178,6 +178,14 @@ Changing any of these requires a new major version. The proxied content and the 
 
 Anyone who can push to Pushgateway controls metric names, label values and family contents. The proxy treats everything it reads from Pushgateway as untrusted input: it validates the query API response strictly, never interprets pushed content beyond identities and timestamps, and passes no client input upstream.
 
+The ground rule is that running the proxy must not carry more risk than running Pushgateway and the Prometheus libraries it is built from. Where an upstream library already handles untrusted input, the proxy relies on it and adds no sanitization of its own:
+
+- Requests from scrapers are parsed by Go's `net/http` and exporter-toolkit. The headers and query parameters the proxy uses are interpreted only by the client library's handler, as in Pushgateway. The proxy does not validate, rewrite or reject request URIs, headers or values beyond that.
+- Data from Pushgateway is decoded by `encoding/json` and `prometheus/common/expfmt`. Apart from the validation that freshness depends on, described in [Errors](#errors), the proxy does not sanitize metric names, label values or help text.
+- Every log line, including those of the HTTP server and of the client library's handler, goes through `promslog`. Its logfmt and JSON output escape the message and every attribute value, so logged data cannot break a line or forge a field. The proxy does not encode or truncate logged values itself, and it has no access log, so request URIs and headers are not logged.
+
+A flaw in this handling is fixed in the upstream project and reaches the proxy through a dependency update, not through a workaround in the proxy's code.
+
 ## Freshness
 
 Use the stored metric family's `time_stamp` within its push group in `GET /api/v1/metrics`. A family expires when its age is greater than or equal to the configured TTL. A TTL of 0 disables expiry. All samples written as part of that family in the group share its expiry. Capture the proxy's clock when it receives the scrape request. Use that time for every TTL comparison in the scrape.
