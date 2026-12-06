@@ -1,0 +1,21 @@
+# Derived from Pushgateway's .golangci.yml at v1.11.5
+# (https://github.com/prometheus/pushgateway/blob/v1.11.5/.golangci.yml).
+# Changed: goimports local-prefixes point to this module.
+version: "2"
+linters:
+  default: none
+  enable:
+    - modernize
+    - revive
+    - staticcheck
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+    goimports:
+      local-prefixes:
+        - github.com/chattytak/pushgateway-ttl-proxy
