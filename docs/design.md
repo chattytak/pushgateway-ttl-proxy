@@ -262,7 +262,7 @@ The proxy has no concurrency limit of its own. Operators who need one can use th
 
 Both upstream responses are read completely before filtering, because the client library's handler needs the full list of families.
 
-The project does not define performance targets.
+The project does not define performance targets for users. CI checks only that the architecture remains viable, as described in [Performance check](#performance-check).
 
 ### Errors
 
@@ -395,6 +395,22 @@ Tests that need expired data use a short TTL and wait well past it. They do not 
 
 Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Check the error statuses, including 504 on an upstream timeout, and that error bodies carry no upstream details. Check that the proxy's own metrics and the proxied metrics never mix. Cover pushed families that share a name with Pushgateway's own metrics, and a Pushgateway restart with a persistence file. Record supported combinations after testing.
 
+### Performance check
+
+Every scrape reads Pushgateway twice, decodes the stores, filters and renders again. A check guards against that becoming too slow to be useful as a proxy. It is not a promise to users.
+
+The check uses the integration test setup with generated data shaped like control-plane metrics, which are rich in histograms. It does not use data from any real environment. Store sizes:
+
+| Samples | Represents |
+|---|---|
+| 1,000 | Typical Pushgateway use: batch jobs leaving a few values each |
+| 15,000 | A Kubernetes cluster whose three control-plane nodes push their scheduler, controller-manager and etcd metrics |
+| 100,000 | Headroom of several times the control-plane case |
+
+For each size, the check repeats direct and proxied scrapes, takes the medians and writes them, with the relative overhead, to the job summary. The only failure condition is a proxied scrape of the largest store taking longer than 10 seconds, Prometheus's default scrape timeout. A failure means the architecture needs review. The relative overhead is reported but not checked, because CI machines vary and small stores make fixed costs look large.
+
+The check is added together with the integration tests, right after the first pull request that makes the whole scrape path work, so that the architecture is measured as early as possible. Whether it runs on every pull request or only on a schedule depends on how long the largest size takes.
+
 ### Unit tests
 
 The freshness decision takes the scrape's receipt time as an input. Unit tests supply it directly instead of waiting.
@@ -418,6 +434,7 @@ CI runs on GitHub Actions and follows what Pushgateway's own workflows check, wi
 | govulncheck | Known vulnerabilities in dependencies and the standard library | Pull requests, pushes and daily | Yes |
 | integration | Integration tests against the pinned Pushgateway image | Pull requests and pushes | Yes |
 | integration-latest | The same tests against the latest Pushgateway image | Scheduled | No. A failure notifies the maintainer |
+| performance | The [performance check](#performance-check) | Pull requests or scheduled, decided after the first measurement | Yes |
 
 - Tests run on the latest stable Go release only.
 - There is no coverage threshold.
@@ -437,7 +454,7 @@ The first release is built in pull requests that each add one part and pass CI o
 2. `internal/expiry` with its unit tests.
 3. `internal/pushgateway` with tests against a fake server.
 4. `internal/proxy`, `internal/selfmetrics` and the assembly in `main.go`.
-5. Integration tests against the official Pushgateway image.
+5. Integration tests against the official Pushgateway image, and the performance check.
 6. README, `CONTRIBUTING.md`, `SECURITY.md`, templates and the GoReleaser configuration.
 
 `v0.1.0` is tagged after the last of them. Within a pull request, commits stay split by content. Pull requests are merged by rebasing, which keeps each commit.
