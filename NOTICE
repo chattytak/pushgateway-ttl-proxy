@@ -1,0 +1,24 @@
+pushgateway-ttl-proxy
+Copyright 2026 The pushgateway-ttl-proxy Authors
+
+This project is not part of the Prometheus project and is not endorsed
+by it.
+
+Files that contain code derived from Prometheus projects state their
+origin and the changes made. Those projects are licensed under the
+Apache License, Version 2.0, and their attribution notices follow.
+
+Pushgateway for ephemeral and batch jobs
+Copyright 2014-2015 The Prometheus Authors
+
+The Prometheus systems and service monitoring server
+Copyright 2012-2015 The Prometheus Authors
+
+Common libraries shared by Prometheus Go components.
+Copyright 2015 The Prometheus Authors
+
+Prometheus instrumentation library for Go applications
+Copyright 2012-2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).

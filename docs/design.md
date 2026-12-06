@@ -44,6 +44,10 @@ sequenceDiagram
 
 Keep the implementation to the minimum necessary to provide TTL, using the Go standard library and upstream Prometheus libraries.
 
+Get upstream behavior by calling the upstream libraries. Do not reimplement what they provide by copying their code: copied code does not receive upstream fixes and breaks the rule that a dependency update brings the proxy up to date. A file that nevertheless contains code derived from a Prometheus project states its origin and the changes made, and keeps the original copyright notice, as the Apache License requires.
+
+The repository's `NOTICE` covers the project itself and code derived from Prometheus projects. Release artifacts embed their dependencies, so each release ships a `NOTICE` that also carries the notices of the dependencies it includes.
+
 The one exception is `github.com/alecthomas/kingpin/v2` for command-line flags. The flag helpers in `prometheus/exporter-toolkit` and `prometheus/common/promslog` require it. Using them keeps the proxy's flags identical to Pushgateway's in names, defaults and parsing, and lets upstream changes to those flags arrive with a dependency update.
 
 ## Configuration
