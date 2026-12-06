@@ -1,7 +1,11 @@
 # Derived from Pushgateway's .golangci.yml at v1.11.5
 # (https://github.com/prometheus/pushgateway/blob/v1.11.5/.golangci.yml).
-# Changed: goimports local-prefixes point to this module.
+# Changed: goimports local-prefixes point to this module, and the integration
+# build tag is linted.
 version: "2"
+run:
+  build-tags:
+    - integration
 linters:
   default: none
   enable:
