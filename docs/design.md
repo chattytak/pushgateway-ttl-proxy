@@ -398,6 +398,28 @@ The freshness decision takes the scrape's receipt time as an input. Unit tests s
 - The same `/metrics` output from different pushes: one group holding `backup_files` for `region="jp"` and `region="us"`, versus a `jp` sample in `{job="backup", instance="cp-1"}` and an unlabeled sample in `{job="backup", instance="cp-1", region="us"}`. With the `us` group written later, only the second layout keeps `us` after `jp` expires.
 - Writes between the two reads: build the exclusion set from a query API response in which X is expired, then filter a metrics payload in which X has been pushed again and Y has been added. X is omitted and Y is returned.
 
+## Continuous integration
+
+CI runs on GitHub Actions and follows what Pushgateway's own workflows check, without the Prometheus organization's shared tooling:
+
+| Job | Contents | Runs on | Required |
+|---|---|---|---|
+| test | `go vet`, `go test -race ./...` for unit tests, and no diff from `go mod tidy` | Pull requests and pushes | Yes |
+| lint | golangci-lint with Pushgateway's configuration: `modernize`, `revive` and `staticcheck`, formatted with `gofumpt` and `goimports` | Pull requests and pushes | Yes |
+| govulncheck | Known vulnerabilities in dependencies and the standard library | Pull requests, pushes and daily | Yes |
+| integration | Integration tests against the pinned Pushgateway image | Pull requests and pushes | Yes |
+| integration-latest | The same tests against the latest Pushgateway image | Scheduled | No. A failure notifies the maintainer |
+
+- Tests run on the latest stable Go release only.
+- There is no coverage threshold.
+- Actions are pinned to commit SHAs, as in Pushgateway. Workflows default to `contents: read` and hold no secrets.
+
+The daily govulncheck and the scheduled integration-latest job are what make the project low-maintenance: they reveal vulnerable dependencies and upstream drift without any code change.
+
+GitHub disables scheduled workflows in a public repository after 60 days without repository activity. Whether dependency update pull requests count as activity is to be confirmed when dependency updates are configured. Notifications for scheduled runs go to the user who created the workflow or last changed its cron schedule, who needs Actions notifications enabled.
+
+CI is introduced together with the first code. From then on, every change to `main`, including documentation, goes through a pull request. Branch protection on `main` requires a pull request and the required jobs, and forbids force pushes and deletion. Approval is not required while there is a single maintainer, because GitHub does not let authors approve their own pull requests. Pull requests are merged by rebasing, which keeps each commit.
+
 ## Upstream references
 
 - [Pushgateway API and grouping semantics](https://github.com/prometheus/pushgateway#api)
