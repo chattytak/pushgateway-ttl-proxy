@@ -158,6 +158,10 @@ The behaviors in the example above follow directly from this storage model. Beca
 
 `time_stamp` comes from Pushgateway's clock and is compared with the proxy's clock. Any skew between the two hosts shifts the effective TTL. A sidecar deployment shares the node's clock.
 
+### Pushgateway restarts
+
+With `--persistence.file`, Pushgateway [writes the store, including each family's write time](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L398-L415), and [reads it back unchanged at startup](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L429-L445). `time_stamp` is the same before and after a restart. If Pushgateway was down for longer than the TTL, restored families are already expired when it comes back, which reflects that nothing was pushed in the meantime.
+
 ## Upstream reads
 
 1. On receipt of a scrape, fetch and validate `GET /api/v1/metrics` from Pushgateway. If the request fails or the response is invalid, fail the scrape as described in [Errors](#errors).
@@ -175,6 +179,8 @@ A push carries labels in two places: the grouping key in the URL path and the sa
 Identities are unique across the whole store. Pushgateway [gathers the store with each push applied before accepting it](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L383-L395) and [rejects pushes that would create duplicates](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L193-L199). For example, pushing a sample with `instance="x"` to group `{job="a"}` and the same name without labels to group `{job="a", instance="x"}` yields the same identity, and the second push fails. `/metrics` carries no group information, so the proxy relies on this uniqueness to map an expired family's samples to the scrape output.
 
 Different pushes can produce the same `/metrics` output with different expiry. Pushing `backup_files{region="jp"}` and `backup_files{region="us"}` together to `/metrics/job/backup/instance/cp-1` stores one family write, and both samples expire together. Pushing the `jp` sample to `/metrics/job/backup/instance/cp-1` and an unlabeled `backup_files` to `/metrics/job/backup/instance/cp-1/region/us` stores two groups, and each sample expires with its own group's write. `/metrics` shows the same two samples in both cases. Freshness follows how the data was pushed, not how it looks when scraped.
+
+A pushed family can share its name with one of Pushgateway's own metrics, for example `go_goroutines` when a Go job pushes its client library's default registry. `/metrics` then shows both in [one family, with Pushgateway's help text](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L170-L180). The pushed samples carry their group's labels and Pushgateway's own do not, so identities still tell them apart. Only the expired pushed samples are omitted.
 
 With `--push.disable-consistency-check`, duplicates can be stored. Pushgateway then [fails all scrapes while they remain](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L214-L221), so the proxy's metrics read fails and it returns HTTP 502.
 
@@ -237,7 +243,7 @@ The tests need no Prometheus server. Go test code pushes metrics to Pushgateway,
 
 Tests that need expired data use a short TTL and wait well past it. They do not depend on exact timing.
 
-Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Check the error statuses, including 504 on an upstream timeout, and that error bodies carry no upstream details. Check that the proxy's own metrics and the proxied metrics never mix. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
+Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Check the error statuses, including 504 on an upstream timeout, and that error bodies carry no upstream details. Check that the proxy's own metrics and the proxied metrics never mix. Cover pushed families that share a name with Pushgateway's own metrics, and a Pushgateway restart with a persistence file. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
 
 ### Unit tests
 
