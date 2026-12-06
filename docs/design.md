@@ -6,6 +6,38 @@ The purpose of this project is to provide logical TTL through a proxy, without p
 
 The proxy serves Prometheus scrapes from a configured Pushgateway. Clients continue to write directly to Pushgateway. Filtering affects only the scrape response. Pushgateway retains its stored metrics. The design applies to standalone and sidecar deployments.
 
+## Architecture
+
+```mermaid
+sequenceDiagram
+    participant P as Prometheus
+
+    box rgb(180, 210, 240) Project Scope
+        participant T as pushgateway-ttl-proxy
+    end
+
+    participant G as Pushgateway
+    participant C as Push Clients
+
+    C->>G: Push metrics
+
+    P->>T: GET /metrics
+    activate T
+
+    T->>G: ① GET /api/v1/metrics
+    G-->>T: JSON with time_stamp
+
+    Note over T: Identify expired metrics
+
+    T->>G: ② GET /metrics
+    G-->>T: Original metrics
+
+    Note over T: Filter expired metrics
+
+    T-->>P: Filtered metrics
+    deactivate T
+```
+
 ## Implementation policy
 
 Keep the implementation to the minimum necessary to provide TTL, using the Go standard library and upstream Prometheus libraries.
