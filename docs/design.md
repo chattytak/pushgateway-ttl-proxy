@@ -178,7 +178,7 @@ Pushgateway listens on `:9091` by default, so the proxy cannot share that port a
 
 Pushgateway gets its listening flags from `prometheus/exporter-toolkit`, and so does the proxy. This adds `--web.config.file`, which enables TLS and basic authentication on the listening side in the same format as Pushgateway and the exporters, and `--web.systemd-socket` on Linux. `--web.listen-address` can be repeated to listen on several addresses.
 
-When users are configured, exporter-toolkit [wraps the whole server handler](https://github.com/prometheus/exporter-toolkit/blob/v0.20.0/web/tls_config.go#L406-L429) and [requires basic authentication on every path](https://github.com/prometheus/exporter-toolkit/blob/v0.20.0/web/handler.go#L90-L145), including `/-/healthy`, `/-/ready` and `/proxy/metrics`. Pushgateway behaves the same way. Probes then need credentials.
+When users are configured, exporter-toolkit [wraps the whole server handler](https://github.com/prometheus/exporter-toolkit/blob/v0.21.0/web/tls_config.go#L434-L454) and [requires basic authentication on every path](https://github.com/prometheus/exporter-toolkit/blob/v0.21.0/web/handler.go#L137-L197), including `/-/healthy`, `/-/ready` and `/proxy/metrics`. Pushgateway behaves the same way. Probes then need credentials.
 
 Log flags come from `promslog` in the same way. These helpers register flags with `kingpin`, which Pushgateway also uses.
 
@@ -192,7 +192,7 @@ The proxy is read-only. It serves what scrapers need from Pushgateway, plus its 
 |---|---|---|
 | `--web.telemetry-path` (default `/metrics`) | GET | Pushgateway's metrics with expired samples omitted |
 | `/-/healthy` | GET | 200 while the proxy can respond. Does not contact Pushgateway |
-| `/-/ready` | GET | 200 if Pushgateway's `/-/ready` returns 200, otherwise 503 |
+| `/-/ready` | GET | 200 if Pushgateway's `/-/ready` returns 200 within `--pushgateway.timeout`, otherwise 503, including when Pushgateway is unreachable or times out |
 | `/proxy/metrics` | GET | The proxy's own metrics. See [Observability](#observability) |
 
 All paths are under `--web.route-prefix`, as in Pushgateway.
@@ -210,7 +210,7 @@ A later release may serve `GET /api/v1/metrics` with expired families removed, b
 Logging uses `promslog` from `prometheus/common` with the same flags and defaults as Pushgateway: `--log.level` (`debug`, `info`, `warn` or `error`, default `info`) and `--log.format` (`logfmt` or `json`, default `logfmt`).
 
 - At startup, the proxy logs its version and effective configuration, excluding secrets from the HTTP client configuration.
-- Upstream failures are logged at `warn` or `error` with their details, since error responses carry only fixed messages.
+- Upstream failures are logged at `warn` with their details, since error responses carry only fixed messages. A request canceled because the scraper disconnected is logged at `debug`. Startup and reload failures are logged at `error`.
 - A per-scrape summary, such as the number of expired families and the time taken, is logged only at `debug`. Scrapes arrive every few seconds per Prometheus server, and logging each one at `info` would flood the log.
 
 ### Metrics
@@ -219,7 +219,7 @@ Prometheus already records `up` and `scrape_duration_seconds` for the proxied sc
 
 - `pushgateway_ttl_proxy_build_info` and the standard Go and process metrics.
 - Upstream requests by request (`query_api`, `metrics`, `ready`) and result (`success`, `error`, `timeout`), as the counter `pushgateway_ttl_proxy_upstream_requests_total` and the histogram `pushgateway_ttl_proxy_upstream_request_duration_seconds`. The duration includes reading and decoding the response. A request canceled because the scraper disconnected counts as `error`. These show whether the proxy or Pushgateway is slow and which failure occurred.
-- `pushgateway_ttl_proxy_last_scrape_expired_families` and `pushgateway_ttl_proxy_last_scrape_expired_samples`: the numbers of families, counted per group, and samples expired in the most recent scrape that read the query API. A high count for live jobs suggests a TTL that is too short.
+- `pushgateway_ttl_proxy_last_scrape_expired_families` and `pushgateway_ttl_proxy_last_scrape_expired_samples`: the numbers of families, counted per group, and metrics expired in the most recent scrape that read the query API. A histogram or summary counts as one. A high count for live jobs suggests a TTL that is too short.
 
 They are served at `/proxy/metrics` under `--web.route-prefix`, on the same listener. Prometheus scrapes them as a separate job by setting `metrics_path`. The path does not overlap Pushgateway's routes and stays outside `/-/`, which Pushgateway uses for its own lifecycle endpoints.
 
@@ -282,7 +282,7 @@ The behaviors in the example above follow directly from this storage model. Beca
 
 ### Clocks
 
-`time_stamp` comes from Pushgateway's clock and is compared with the proxy's clock. Any skew between the two hosts shifts the effective TTL. A sidecar deployment shares the node's clock.
+`time_stamp` comes from Pushgateway's clock and is compared with the proxy's clock. Any skew between the two hosts shifts the effective TTL. A `time_stamp` later than the receipt time gives a negative age, so the family is fresh. A sidecar deployment shares the node's clock.
 
 ### Pushgateway restarts
 
@@ -341,7 +341,7 @@ Each scrape is handled on its own, with its own receipt time and its own two ups
 
 The proxy has no concurrency limit of its own. Operators who need one can use the request rate limit in exporter-toolkit's web configuration file.
 
-Both upstream responses are read completely before filtering, because the client library's handler needs the full list of families.
+Both upstream responses are read completely before filtering, because the client library's handler needs the full list of families. Each scrape in progress therefore holds a decoded copy of Pushgateway's store in memory, and concurrent scrapes hold one each. The proxy's memory grows with the store size and the number of scrapers, like Pushgateway's own rendering of `/metrics`.
 
 The project does not define performance targets for users. CI checks only that the architecture remains viable, as described in [Performance check](#performance-check).
 
@@ -383,7 +383,7 @@ internal/
   logging/              the handler that bounds the length of every log record
 ```
 
-Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`, `expiry` and `selfmetrics`. `pushgateway` also uses `expiry`, whose `Group` type it returns. `main` also uses `logging`. `expiry` and `logging` depend on none of them. It has no clock and no network.
+Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`, `expiry` and `selfmetrics`. `pushgateway` also uses `expiry`, whose `Group` type it returns. `main` also uses `logging`. `expiry` and `logging` depend on none of them, and `expiry` has no clock and no network.
 
 `internal/expiry`:
 
@@ -412,7 +412,7 @@ Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`,
 |---|---|---|---|---|
 | main | Go runtime | 1 | Flags, validation, assembly, then serving until the listeners close | After shutdown |
 | Signals | main | 1 | Reload on SIGHUP, and `Shutdown` on SIGTERM or SIGINT | After shutdown |
-| Listener | exporter-toolkit [`ServeMultiple`](https://github.com/prometheus/exporter-toolkit/blob/v0.20.0/web/tls_config.go#L318-L326) | One per `--web.listen-address` | Accepts connections | On `Shutdown` |
+| Listener | exporter-toolkit [`ServeMultiple`](https://github.com/prometheus/exporter-toolkit/blob/v0.21.0/web/tls_config.go#L326-L340) | One per `--web.listen-address` | Accepts connections | On `Shutdown` |
 | Connection | net/http, one per connection | One per connection | Reads requests and runs the handler. Each scrape runs entirely here, step by step | When the connection closes |
 | Upstream connection I/O | net/http client internals | One or more per upstream connection | Reads upstream responses | When idle connections close |
 
@@ -427,12 +427,11 @@ All steps run in the connection's goroutine, in order:
 | 1 | Take the receipt time from the clock, once | `proxy` | |
 | 2 | Bound the request context by `--pushgateway.timeout` | `proxy` | |
 | 3 | Take a session with the current upstream HTTP client, once, and use it to the end of the scrape | `pushgateway.Client.Session` | |
-| 4 | Read and validate the query API response | `pushgateway.QueryAPI` | 502 or 504 |
-| 5 | Build the exclusion set | `expiry.Expired` | |
-| 6 | Read the metrics as protobuf | `pushgateway.Metrics` | 502 or 504 |
+| 4 | Read and validate the query API response, and record the request in the proxy's own metrics | `Session.QueryAPI`, `selfmetrics` | 502 or 504 |
+| 5 | Build the exclusion set, and record the expired counts | `expiry.Expired`, `selfmetrics` | |
+| 6 | Read the metrics as protobuf, and record the request | `Session.Metrics`, `selfmetrics` | 502 or 504 |
 | 7 | Remove excluded metrics and empty families | `expiry.Filter` | |
 | 8 | Render with negotiation, escaping and compression | `promhttp.HandlerFor` | Stop sending if writing fails |
-| 9 | Record the outcome in the proxy's own metrics | `selfmetrics` | |
 
 The two upstream reads are sequential, not parallel. Reading the metrics after the query API is what makes [writes between the two reads](#writes-between-the-two-reads) behave as designed. If the metrics read could finish first, a family pushed again in between could be judged fresh while its older values are served.
 
@@ -481,7 +480,7 @@ Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the s
 
 Every scrape reads Pushgateway twice, decodes the stores, filters and renders again. A check guards against that becoming too slow to be useful as a proxy. It is not a promise to users.
 
-The check uses the integration test setup with generated data shaped like control-plane metrics, which are rich in histograms. It does not use data from any real environment. Store sizes:
+The check uses the integration test setup with generated data shaped like control-plane metrics, which are rich in histograms. It does not use data from any real environment. Store sizes are counted in text-format lines, as Prometheus counts samples, so a histogram counts each bucket, its sum and its count. This differs from the per-metric counting in the rest of this document:
 
 | Samples | Represents |
 |---|---|
@@ -567,7 +566,7 @@ Version numbers do not track Pushgateway, because the proxy needs its own fix re
 - A release starts when a `v*` tag is pushed. The release workflow alone receives `packages: write` and publishes with `GITHUB_TOKEN`. No other secret is needed. GHCR packages created this way inherit the repository's public visibility, and public images can be pulled anonymously.
 - `actions/attest` creates build provenance attestations for the archives and the image. Users verify them with `gh attestation verify`.
 - `CHANGELOG.md` is written by hand. Changes collect under "Unreleased", and the maintainer renames that heading to the version before tagging. The release workflow takes the release notes from that version's section and fails if there is none. Changes that touch the compatibility promises are called out.
-- The release workflow uses GoReleaser 2.x, the latest within that major version, and installs Syft, QEMU and Buildx for the SBOMs and the multi-architecture image. The image is pinned to the base image digest in the `Dockerfile`, which Dependabot updates.
+- The release workflow uses GoReleaser 2.x, the latest within that major version, and installs Syft, QEMU and Buildx for the SBOMs and the multi-architecture image. The `Dockerfile` pins the base image by digest, and Dependabot updates the digest.
 
 ### License notices in artifacts
 
