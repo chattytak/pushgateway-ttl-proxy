@@ -4,6 +4,8 @@ All notable changes are listed here. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-07
+
 First release.
 
 - Serves Pushgateway's metrics to Prometheus with pushed metric families omitted once their last write in a push group is at least `--ttl` old. Pushgateway's data is never deleted.
