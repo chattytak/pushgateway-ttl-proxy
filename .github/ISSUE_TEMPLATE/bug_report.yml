@@ -1,0 +1,54 @@
+name: Bug report
+description: The proxy behaves differently from what the README or the design document describes.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report vulnerabilities here. Use [private vulnerability reporting](https://github.com/chattytak/pushgateway-ttl-proxy/security/advisories/new).
+  - type: input
+    id: proxy-version
+    attributes:
+      label: Proxy version
+      description: Output of `pushgateway-ttl-proxy --version`, or the image tag.
+    validations:
+      required: true
+  - type: input
+    id: pushgateway-version
+    attributes:
+      label: Pushgateway version
+    validations:
+      required: true
+  - type: textarea
+    id: flags
+    attributes:
+      label: Flags
+      description: The proxy's flags, and Pushgateway's flags if relevant. Remove secrets.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The pushes, with their paths and bodies, and the scrapes.
+    validations:
+      required: true
+  - type: textarea
+    id: scrapes
+    attributes:
+      label: Direct and proxied scrapes
+      description: Where possible, the relevant part of a direct scrape of Pushgateway and of a scrape through the proxy.
+      render: text
