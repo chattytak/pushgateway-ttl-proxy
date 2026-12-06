@@ -387,7 +387,7 @@ The proxy renders responses with its own copy of the client library. When Pushga
 
 ### Integration tests
 
-Run the proxy against the official Pushgateway container image. At the start of implementation, select one stable release and record its exact tag in the tests. Use direct scrapes of that release as the reference for the first proxy release. The first release uses the same versions of `client_golang`, `prometheus/common` and `exporter-toolkit` as that release, so the rendering layer matches it. Run the same tests on a schedule against the latest Pushgateway release. A difference there means the rendering layer has drifted from upstream and the proxy's client library or handler options need updating.
+Run the proxy against the official Pushgateway container image. At the start of implementation, select one stable release and record its exact tag in the tests. Use direct scrapes of that release as the reference for the first proxy release. Run the same tests on a schedule against the latest Pushgateway release. A difference there means the rendering layer has drifted from upstream and the proxy's client library or handler options need updating.
 
 The tests need no Prometheus server. Go test code pushes metrics to Pushgateway, using protobuf pushes for native histograms, and scrapes Pushgateway both directly and through the proxy with the Accept and Accept-Encoding headers that Prometheus sends. Compare negotiated formats and content encodings, then compare decoded metrics, allowing for upstream process metrics that change between scrapes. Ignore sample ordering and differences in compressed bytes. With all data fresh, preserve every series. With expired data, the only omissions should be the matching expired samples.
 
