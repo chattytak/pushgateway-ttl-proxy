@@ -416,7 +416,7 @@ CI runs on GitHub Actions and follows what Pushgateway's own workflows check, wi
 
 The daily govulncheck and the scheduled integration-latest job are what make the project low-maintenance: they reveal vulnerable dependencies and upstream drift without any code change.
 
-GitHub disables scheduled workflows in a public repository after 60 days without repository activity. Whether dependency update pull requests count as activity is to be confirmed when dependency updates are configured. Notifications for scheduled runs go to the user who created the workflow or last changed its cron schedule, who needs Actions notifications enabled.
+GitHub disables scheduled workflows in a public repository after 60 days without repository activity. GitHub's documentation does not define repository activity. Monthly dependency updates merged into `main` probably keep the schedules running, but that is not guaranteed. If they stop, the maintainer re-enables them. Users have reported a warning email a week before scheduled workflows are disabled, but the documentation does not promise one. Notifications for scheduled runs go to the user who created the workflow or last changed its cron schedule, who needs Actions notifications enabled.
 
 CI is introduced together with the first code. From then on, every change to `main`, including documentation, goes through a pull request. Branch protection on `main` requires a pull request and the required jobs, and forbids force pushes and deletion. Approval is not required while there is a single maintainer, because GitHub does not let authors approve their own pull requests. Pull requests are merged by rebasing, which keeps each commit.
 
@@ -482,6 +482,64 @@ The README keeps a compatibility table:
 - Supported: the Pushgateway version each release was tested against, and later versions, which the scheduled CI job watches.
 - Untested: v1.2.0 up to the tested version. They may work.
 - Not working: versions before v1.2.0, which [lack the query API](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/CHANGELOG.md?plain=1#L100-L102).
+
+## Project
+
+### Name
+
+The project keeps the name `pushgateway-ttl-proxy`. "Prometheus" is a [registered trademark of the Linux Foundation](https://www.linuxfoundation.org/legal/trademarks), whose [usage guidelines](https://www.linuxfoundation.org/legal/trademark-usage) say a trademark should not be part of a product name. The name does not contain it. "Pushgateway" does not appear in the Linux Foundation's trademark lists, and a search of USPTO records in December 2026 found no registration or application for it. Because Pushgateway is an official Prometheus component, the README and `NOTICE` state that the project is not part of the Prometheus project and is not endorsed by it.
+
+### README
+
+The README serves users and links to this document for reasons. In order:
+
+1. Name and a one-sentence description.
+2. The statement that the project is not part of or endorsed by the Prometheus project.
+3. What the proxy does and does not do: per-family TTL, no deletion from Pushgateway, read-only.
+4. Getting started: running the image, and the Prometheus scrape configuration.
+5. Flags with meanings and defaults.
+6. Deployment examples: sidecar and standalone.
+7. Supported Pushgateway versions.
+8. A link to this design document.
+9. License and `NOTICE`.
+
+### Dependency updates
+
+- Dependabot opens one grouped pull request per ecosystem each month for Go modules, GitHub Actions and the distroless base image, as Pushgateway does for its modules and actions.
+- The pinned Pushgateway image used as the integration test reference is excluded. Changing the reference is a deliberate choice, and the scheduled job already watches the latest release.
+- Dependabot security updates are enabled, so vulnerable dependencies get pull requests without waiting for the monthly run.
+- Dependency pull requests merge automatically once all required jobs pass. A dependency update that changes the rendering layer makes the integration comparison with the pinned Pushgateway fail, so it stops for a human decision.
+
+### Contributing
+
+`CONTRIBUTING.md` asks for:
+
+- Small fixes as pull requests directly. New features and behavior changes start with an issue, checked against the scope in this document.
+- Updates to this document in the same pull request as any design change.
+- `go test ./...` for unit tests. Integration tests need Docker.
+- Code that passes the CI lint configuration and formatters.
+- Code derived from upstream marked as described in [Implementation policy](#implementation-policy).
+- A DCO sign-off on every commit, as Pushgateway requires, checked by the DCO app. Contributors certify that they may submit the code under the Apache License.
+- Commit messages in the existing form: an area, a colon and a short imperative summary.
+
+### Security policy
+
+`SECURITY.md` states:
+
+- Vulnerabilities are reported through GitHub private vulnerability reporting, not public issues. No email address is published.
+- Only the latest release is supported. During `0.x`, that is the latest minor version.
+- Handling is best effort, with no committed response time, while there is a single maintainer.
+- Vulnerabilities in Pushgateway or Prometheus go to the [Prometheus security process](https://prometheus.io/docs/operating/security/). Vulnerable dependencies are handled through Dependabot and govulncheck.
+- Fixes are prepared privately, released, and then published as a security advisory, with a CVE when warranted.
+
+### Issue and pull request templates
+
+- Issue forms for bug reports, asking for the proxy and Pushgateway versions, flags without secrets, expected and actual results, reproduction steps and, where possible, both a direct and a proxied scrape.
+- Issue forms for feature requests, opening with the project's scope and a link to this document.
+- No blank issues, and a link that sends vulnerabilities to private reporting.
+- A pull request template with a checklist: tests, this document, `CHANGELOG.md` for user-visible changes, marking of upstream-derived code, and DCO sign-off.
+
+The project has no code of conduct while it has a single maintainer, because a code of conduct needs a working reporting contact and no email address is published. One is added when contributors join.
 
 ## Upstream references
 
