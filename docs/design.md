@@ -94,13 +94,14 @@ Pushgateway gets its listening flags from `prometheus/exporter-toolkit`, which a
 
 ## HTTP endpoints
 
-The proxy is read-only and serves only what scrapers need from Pushgateway:
+The proxy is read-only. It serves what scrapers need from Pushgateway, plus its own metrics:
 
 | Path | Methods | Behavior |
 |---|---|---|
 | `--web.telemetry-path` (default `/metrics`) | GET, HEAD | Pushgateway's metrics with expired samples omitted |
 | `/-/healthy` | GET, HEAD | 200 while the proxy can respond. Does not contact Pushgateway |
 | `/-/ready` | GET, HEAD | 200 if Pushgateway's `/-/ready` returns 200, otherwise 503 |
+| `/proxy/metrics` | GET, HEAD | The proxy's own metrics. See [Observability](#observability) |
 
 All paths are under `--web.route-prefix`, as in Pushgateway.
 
@@ -108,7 +109,29 @@ Any other method on any path returns 405 with `Allow: GET, HEAD` and a body stat
 
 Requests from scrapers never reach Pushgateway. The proxy's upstream requests use fixed paths and headers. Client input is interpreted only by the client library's handler, which reads the Accept and Accept-Encoding headers and the `name[]` query parameter.
 
-A later release may serve `GET /api/v1/metrics` with expired families removed, because TTL has a clear meaning there. Before adding it, check whether API clients depend on reading `/api/v1/status` first. Paths that would only relay Pushgateway's internals, such as `/api/v1/status`, stay unserved. Information about the proxy itself, if ever exposed, uses paths that do not overlap Pushgateway's, so a client expecting Pushgateway's response never receives a different shape.
+A later release may serve `GET /api/v1/metrics` with expired families removed, because TTL has a clear meaning there. Before adding it, check whether API clients depend on reading `/api/v1/status` first. Paths that would only relay Pushgateway's internals, such as `/api/v1/status`, stay unserved. Information about the proxy itself uses paths that do not overlap Pushgateway's, so a client expecting Pushgateway's response never receives a different shape.
+
+## Observability
+
+### Logs
+
+Logging uses `promslog` from `prometheus/common` with the same flags and defaults as Pushgateway: `--log.level` (`debug`, `info`, `warn` or `error`, default `info`) and `--log.format` (`logfmt` or `json`, default `logfmt`).
+
+- At startup, the proxy logs its version and effective configuration, excluding secrets from the HTTP client configuration.
+- Upstream failures are logged at `warn` or `error` with their details, since error responses carry only fixed messages.
+- A per-scrape summary, such as the number of expired families and the time taken, is logged only at `debug`. Scrapes arrive every few seconds per Prometheus server, and logging each one at `info` would flood the log.
+
+### Metrics
+
+Prometheus already records `up` and `scrape_duration_seconds` for the proxied scrape. The proxy's own metrics add what only the proxy knows:
+
+- `pushgateway_ttl_proxy_build_info` and the standard Go and process metrics.
+- Upstream requests by request (`query_api`, `metrics`, `ready`) and result (`success`, `error`, `timeout`), as a counter and a duration histogram. These show whether the proxy or Pushgateway is slow and which failure occurred.
+- The numbers of families and samples expired in the most recent scrape. A high count for live jobs suggests a TTL that is too short.
+
+They are served at `/proxy/metrics` under `--web.route-prefix`, on the same listener. Prometheus scrapes them as a separate job by setting `metrics_path`. The path does not overlap Pushgateway's routes and stays outside `/-/`, which Pushgateway uses for its own lifecycle endpoints.
+
+The proxy's metrics live in their own registry. They never appear in the proxied metrics, and Pushgateway's metrics never appear at `/proxy/metrics`.
 
 ## Freshness
 
@@ -214,7 +237,7 @@ The tests need no Prometheus server. Go test code pushes metrics to Pushgateway,
 
 Tests that need expired data use a short TTL and wait well past it. They do not depend on exact timing.
 
-Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Check the error statuses, including 504 on an upstream timeout, and that error bodies carry no upstream details. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
+Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Check the error statuses, including 504 on an upstream timeout, and that error bodies carry no upstream details. Check that the proxy's own metrics and the proxied metrics never mix. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
 
 ### Unit tests
 
