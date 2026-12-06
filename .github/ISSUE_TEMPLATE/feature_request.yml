@@ -1,0 +1,25 @@
+name: Feature request
+description: Propose a new feature or a behavior change.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The proxy provides TTL for Pushgateway's scrape output and leaves everything else to Pushgateway and the Prometheus libraries. Please check the [design document](https://github.com/chattytak/pushgateway-ttl-proxy/blob/main/docs/design.md) for the scope and the reasons behind the current behavior.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and why the current behavior does not allow it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
