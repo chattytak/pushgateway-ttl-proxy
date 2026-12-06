@@ -79,6 +79,14 @@ The behaviors in the example above follow directly from this storage model. Beca
 
 Pushgateway's own process metrics and its generated `push_time_seconds` and `push_failure_time_seconds` are never in the exclusion set, so they always pass through, including after every pushed data family in a group has expired. The filter uses only family write timestamps for freshness.
 
+### Sample identities
+
+A push carries labels in two places: the grouping key in the URL path and the sample labels in the body. Before storing a push, Pushgateway [sets every grouping label on each sample](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L530-L577), [overwriting a body label of the same name](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L268-L273). It adds [an empty `instance` label](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L182-L187) when none is present and sorts the labels. The query API and `/metrics` are both built from these stored labels, so an identity taken from one matches the other without any label merging in the proxy.
+
+Identities are unique across the whole store. Pushgateway [gathers the store with each push applied before accepting it](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L383-L395) and [rejects pushes that would create duplicates](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L193-L199). For example, pushing a sample with `instance="x"` to group `{job="a"}` and the same name without labels to group `{job="a", instance="x"}` yields the same identity, and the second push fails. `/metrics` carries no group information, so the proxy relies on this uniqueness to map an expired family's samples to the scrape output.
+
+With `--push.disable-consistency-check`, duplicates can be stored. Pushgateway then [fails all scrapes while they remain](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L214-L221), so the proxy's metrics read fails and it returns HTTP 502.
+
 ### Why protobuf upstream
 
 Protobuf is not one exposition format among several. It is the form Pushgateway stores.
@@ -116,7 +124,7 @@ The tests need no Prometheus server. Go test code pushes metrics to Pushgateway,
 
 Tests that need expired data use a short TTL and wait well past it. They do not depend on exact timing.
 
-Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
+Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
 
 ### Unit tests
 
