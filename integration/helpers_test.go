@@ -237,6 +237,13 @@ type proxy struct {
 
 func startProxy(t *testing.T, pg *pushgateway, flags ...string) *proxy {
 	t.Helper()
+	return startProxyBinary(t, proxyPath, pg, flags...)
+}
+
+// startProxyBinary runs the proxy binary at path, such as a build of the
+// previous version.
+func startProxyBinary(t *testing.T, path string, pg *pushgateway, flags ...string) *proxy {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +257,7 @@ func startProxy(t *testing.T, pg *pushgateway, flags ...string) *proxy {
 		"--log.level=debug",
 	}, flags...)
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, proxyPath, args...)
+	cmd := exec.CommandContext(ctx, path, args...)
 	var logs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs
 	if err := cmd.Start(); err != nil {
