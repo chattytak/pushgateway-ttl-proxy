@@ -420,6 +420,31 @@ GitHub disables scheduled workflows in a public repository after 60 days without
 
 CI is introduced together with the first code. From then on, every change to `main`, including documentation, goes through a pull request. Branch protection on `main` requires a pull request and the required jobs, and forbids force pushes and deletion. Approval is not required while there is a single maintainer, because GitHub does not let authors approve their own pull requests. Pull requests are merged by rebasing, which keeps each commit.
 
+## Releases and distribution
+
+### Versions
+
+Releases follow Semantic Versioning, independent of Pushgateway's version numbers. Work in progress is released as `0.x`, starting at `v0.1.0`. `v1.0.0` follows once real-world use has settled the behavior covered by the [compatibility promises](#compatibility-promises).
+
+Version numbers do not track Pushgateway, because the proxy needs its own fix releases, follows the running Pushgateway without a matching release, and signals breaking changes to its own promises with its major version. Each release's notes and the README instead state the Pushgateway version that release was tested against, and that CI also checks the latest Pushgateway on a schedule.
+
+### Artifacts
+
+- Binaries for Linux on amd64 and arm64, as tar.gz archives, with a `sha256sums.txt` checksum file. Other platforms may be added on request.
+- One multi-architecture container image for the same two architectures at `ghcr.io/chattytak/pushgateway-ttl-proxy`.
+- The image is based on `gcr.io/distroless/static-debian13:nonroot`, which contains CA certificates and time zone data but no shell, and runs as UID 65532. The proxy keeps no state and writes nothing to disk.
+
+### Build and publication
+
+- GoReleaser builds the binaries with version information from `prometheus/common/version`, the archives, the checksums, the images with `dockers_v2`, and an SBOM for each archive with Syft.
+- A release starts when a `v*` tag is pushed. The release workflow alone receives `packages: write` and publishes with `GITHUB_TOKEN`. No other secret is needed. GHCR packages created this way inherit the repository's public visibility, and public images can be pulled anonymously.
+- `actions/attest` creates build provenance attestations for the archives and the image. Users verify them with `gh attestation verify`.
+- `CHANGELOG.md` is written by hand. Changes that touch the compatibility promises are called out.
+
+### License notices in artifacts
+
+Go embeds dependencies in the binary, so every archive and image ships the licenses and `NOTICE` files of the dependencies it includes, collected with `go-licenses save`, alongside the project's own `LICENSE` and `NOTICE`.
+
 ## Upstream references
 
 - [Pushgateway API and grouping semantics](https://github.com/prometheus/pushgateway#api)
