@@ -61,9 +61,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           check-latest: true
+      # The previous version is the base of a pull request, or the commit
+      # before a push. Without it, the comparison is skipped.
+      - name: Build the previous version as the baseline
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git worktree add "$RUNNER_TEMP/baseline" "$BASE_SHA" &&
+             (cd "$RUNNER_TEMP/baseline" && go build -o "$RUNNER_TEMP/baseline-proxy" .); then
+            echo "BASELINE_PROXY=$RUNNER_TEMP/baseline-proxy" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=No performance baseline::Could not build ${BASE_SHA}; the comparison with the previous version is skipped."
+          fi
       - name: Measure direct and proxied scrapes
         run: go test -tags integration -count=1 -run TestPerformance -v ./integration/
