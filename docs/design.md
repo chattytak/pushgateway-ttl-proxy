@@ -85,6 +85,8 @@ A push carries labels in two places: the grouping key in the URL path and the sa
 
 Identities are unique across the whole store. Pushgateway [gathers the store with each push applied before accepting it](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/storage/diskmetricstore.go#L383-L395) and [rejects pushes that would create duplicates](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L193-L199). For example, pushing a sample with `instance="x"` to group `{job="a"}` and the same name without labels to group `{job="a", instance="x"}` yields the same identity, and the second push fails. `/metrics` carries no group information, so the proxy relies on this uniqueness to map an expired family's samples to the scrape output.
 
+Different pushes can produce the same `/metrics` output with different expiry. Pushing `backup_files{region="jp"}` and `backup_files{region="us"}` together to `/metrics/job/backup/instance/cp-1` stores one family write, and both samples expire together. Pushing the `jp` sample to `/metrics/job/backup/instance/cp-1` and an unlabeled `backup_files` to `/metrics/job/backup/instance/cp-1/region/us` stores two groups, and each sample expires with its own group's write. `/metrics` shows the same two samples in both cases. Freshness follows how the data was pushed, not how it looks when scraped.
+
 With `--push.disable-consistency-check`, duplicates can be stored. Pushgateway then [fails all scrapes while they remain](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L214-L221), so the proxy's metrics read fails and it returns HTTP 502.
 
 ### Why protobuf upstream
@@ -133,6 +135,7 @@ The freshness decision takes the scrape's receipt time as an input. Unit tests s
 - A family whose age equals the TTL is expired. A family just under the TTL is kept.
 - Within one scrape, every family is judged against the same receipt time.
 - Two groups with the same family name: with a 60-second TTL, write backup_files for cp-1 at second 0 and for cp-2 at second 30. At second 60, only the cp-2 sample remains in that family, with its original value, labels and type.
+- The same `/metrics` output from different pushes: one group holding `backup_files` for `region="jp"` and `region="us"`, versus a `jp` sample in `{job="backup", instance="cp-1"}` and an unlabeled sample in `{job="backup", instance="cp-1", region="us"}`. With the `us` group written later, only the second layout keeps `us` after `jp` expires.
 - Writes between the two reads: build the exclusion set from a query API response in which X is expired, then filter a metrics payload in which X has been pushed again and Y has been added. X is omitted and Y is returned.
 
 ## Upstream references
