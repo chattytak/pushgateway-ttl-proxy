@@ -6,15 +6,22 @@ The proxy serves Prometheus scrapes from a configured Pushgateway. Clients conti
 
 ## Freshness
 
-Use the stored metric family's `time_stamp` within its push group in `GET /api/v1/metrics`. A family expires when its age is greater than or equal to the configured TTL. All samples written as part of that family in the group share its expiry. Evaluate age against one clock reading per scrape.
+Use the stored metric family's `time_stamp` within its push group in `GET /api/v1/metrics`. A family expires when its age is greater than or equal to the configured TTL. All samples written as part of that family in the group share its expiry. Capture the proxy's clock when it receives the scrape request. Use that time for every TTL comparison in the scrape.
 
 With a 60-second TTL, posting family A at second 0 and family B to the same group at second 30 leaves only B visible at second 60. At second 90 both are expired. Posting A again with the same value refreshes A. An empty POST leaves the freshness of existing data unchanged. PUT replaces the group's contents according to Pushgateway semantics.
 
 ## Upstream reads
 
-For each scrape, request the upstream metrics endpoint and the JSON query API concurrently. Use the query API to associate each family and its sample labels with its group. Use the metrics endpoint as the source of the actual payload, including histograms. Compare label names and values independent of order. Preserve Pushgateway's own process metrics.
+1. On receipt of a scrape, fetch and validate `GET /api/v1/metrics` from Pushgateway. If the request fails or the response is invalid, return HTTP 502.
+2. For each expired pushed family in its group, record the identities of its samples using the family name and complete sample labels. Compare labels independently of order. Freeze this exclusion set for the request.
+3. Fetch upstream `GET /metrics` and serve its payload, omitting only matching entries. Apply the decision to the entire histogram or summary for a matching label set. Pass through identities absent from the exclusion set, including newly added series.
 
-The two reads are separate snapshots. Use the group's `push_time_seconds` as a cross-check for concurrent writes. If it differs across responses, pass the affected group through for this scrape. Pass through samples whose membership cannot be established. A successful scrape with all pushed data expired still returns the upstream process metrics. An unavailable or invalid JSON API response fails the scrape with HTTP 502.
+Always pass through Pushgateway's own process metrics and its generated `push_time_seconds` and `push_failure_time_seconds` when upstream exposes them, including after every pushed data family in a group has expired. The filter uses only family write timestamps for freshness.
+
+### Writes between the two reads
+
+Test with a barrier between the upstream requests. Start with an expired sample X, let the proxy finish its JSON read, then push X again and add a new label set Y before serving the metrics response. This scrape omits X, even if its value changed, and returns Y. A subsequent scrape shows X if its refresh is within TTL. Also test a family just inside its TTL at request receipt that crosses the boundary during the reads: this scrape still includes it.
+
 
 ## Compatibility and verification
 
