@@ -445,6 +445,44 @@ Version numbers do not track Pushgateway, because the proxy needs its own fix re
 
 Go embeds dependencies in the binary, so every archive and image ships the licenses and `NOTICE` files of the dependencies it includes, collected with `go-licenses save`, alongside the project's own `LICENSE` and `NOTICE`.
 
+## Deployment documentation
+
+The README carries examples to copy and adapt. The project ships no Helm chart or manifest directory, which would have to follow Kubernetes and chart conventions over time.
+
+### Prometheus scrape configuration
+
+```yaml
+scrape_configs:
+  # Pushgateway's contents with expired samples omitted
+  - job_name: pushgateway
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway-ttl-proxy:10091"]
+
+  # The proxy's own metrics
+  - job_name: pushgateway-ttl-proxy
+    metrics_path: /proxy/metrics
+    static_configs:
+      - targets: ["pushgateway-ttl-proxy:10091"]
+```
+
+The first job is an existing Pushgateway job with the target changed. It keeps `honor_labels: true` for the same reason [Pushgateway's README gives](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/README.md?plain=1#L78-L81): pushed `job` and `instance` labels must win. The second job scrapes metrics that were not pushed, so it leaves `honor_labels` at its default. The README tells users to remove any job that scrapes Pushgateway directly, which would otherwise ingest the same series with and without expiry.
+
+### Kubernetes examples
+
+- Sidecar: the proxy runs in the Pushgateway Pod with `--pushgateway.url=http://localhost:9091`. The Service exposes 9091 for pushers and 10091 for Prometheus. A Pod receives traffic only when all its containers are ready. The proxy's readiness mirrors Pushgateway's, so pushers are not cut off in any case where Pushgateway alone would not be.
+- Standalone: the proxy runs as its own Deployment with `--pushgateway.url` pointing at the Pushgateway Service, and can be updated and scaled separately.
+
+Both examples use `/-/healthy` for liveness and `/-/ready` for readiness, and a security context that runs as non-root, makes the root filesystem read-only and disallows privilege escalation.
+
+### Supported Pushgateway versions
+
+The README keeps a compatibility table:
+
+- Supported: the Pushgateway version each release was tested against, and later versions, which the scheduled CI job watches.
+- Untested: v1.2.0 up to the tested version. They may work.
+- Not working: versions before v1.2.0, which [lack the query API](https://github.com/prometheus/pushgateway/blob/3e29338978f3046ba1a602d6cca520121ab91112/CHANGELOG.md?plain=1#L100-L102).
+
 ## Upstream references
 
 - [Pushgateway API and grouping semantics](https://github.com/prometheus/pushgateway#api)
