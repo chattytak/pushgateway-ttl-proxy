@@ -50,6 +50,12 @@ The repository's `NOTICE` covers the project itself and code derived from Promet
 
 The one exception is `github.com/alecthomas/kingpin/v2` for command-line flags. The flag helpers in `prometheus/exporter-toolkit` and `prometheus/common/promslog` require it. Using them keeps the proxy's flags identical to Pushgateway's in names, defaults and parsing, and lets upstream changes to those flags arrive with a dependency update.
 
+The repository follows the Go layout for [a command with supporting packages](https://go.dev/doc/modules/layout): `main.go` in the root declares `package main`, and all other packages live under `internal/`. The project offers no Go API, and other modules cannot import its packages.
+
+The project builds with the latest stable Go release. The `go` directive in `go.mod` follows what the dependencies require.
+
+Version information comes from `version` in `prometheus/common`, as in Pushgateway. It is set at build time, printed by `--version` and exposed as `pushgateway_ttl_proxy_build_info`.
+
 ## Configuration
 
 ### TTL
@@ -102,6 +108,8 @@ When users are configured, exporter-toolkit [wraps the whole server handler](htt
 
 Log flags come from `promslog` in the same way. These helpers register flags with `kingpin`, which Pushgateway also uses.
 
+Unlike Pushgateway, the proxy sets `ReadHeaderTimeout` on its HTTP server to a fixed 10 seconds, so a client that sends headers slowly cannot hold a connection indefinitely. Normal scrapers send their headers at once and see no difference. The header size limit stays at the Go default.
+
 ## HTTP endpoints
 
 The proxy is read-only. It serves what scrapers need from Pushgateway, plus its own metrics:
@@ -142,6 +150,29 @@ Prometheus already records `up` and `scrape_duration_seconds` for the proxied sc
 They are served at `/proxy/metrics` under `--web.route-prefix`, on the same listener. Prometheus scrapes them as a separate job by setting `metrics_path`. The path does not overlap Pushgateway's routes and stays outside `/-/`, which Pushgateway uses for its own lifecycle endpoints.
 
 The proxy's metrics live in their own registry. They never appear in the proxied metrics, and Pushgateway's metrics never appear at `/proxy/metrics`.
+
+## Lifecycle
+
+At startup, the proxy validates its flags and configuration files and exits on any error. It starts even if Pushgateway is unreachable. `/-/ready` reports that state.
+
+On SIGTERM or SIGINT, the proxy stops accepting connections, waits for scrapes in progress for up to `--pushgateway.timeout`, and exits. No scrape in progress can wait on Pushgateway longer than that.
+
+On SIGHUP, the proxy rereads `--pushgateway.http-config-file`. If the file is invalid, it logs the error and keeps the previous configuration. Flags cannot change without a restart. exporter-toolkit reads `--web.config.file` on every request, so listener TLS and authentication changes need no signal.
+
+## Compatibility promises
+
+Releases follow Semantic Versioning for what the proxy itself defines:
+
+- Flag names, meanings and defaults.
+- TTL semantics: per-family expiry within each group and `--ttl=0` as no expiry.
+- The proxy's own HTTP behavior: the endpoint table, 405 and 404 responses, and error statuses.
+- The names and labels of the proxy's own metrics.
+
+Changing any of these requires a new major version. The proxied content and the negotiation of formats, escaping and encodings come from Pushgateway and the Prometheus libraries and are outside these promises.
+
+## Threat model
+
+Anyone who can push to Pushgateway controls metric names, label values and family contents. The proxy treats everything it reads from Pushgateway as untrusted input: it validates the query API response strictly, never interprets pushed content beyond identities and timestamps, and passes no client input upstream.
 
 ## Freshness
 
