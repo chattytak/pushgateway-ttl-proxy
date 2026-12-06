@@ -182,7 +182,8 @@ The ground rule is that running the proxy must not carry more risk than running 
 
 - Requests from scrapers are parsed by Go's `net/http` and exporter-toolkit. The headers and query parameters the proxy uses are interpreted only by the client library's handler, as in Pushgateway. The proxy does not validate, rewrite or reject request URIs, headers or values beyond that.
 - Data from Pushgateway is decoded by `encoding/json` and `prometheus/common/expfmt`. Apart from the validation that freshness depends on, described in [Errors](#errors), the proxy does not sanitize metric names, label values or help text.
-- Every log line, including those of the HTTP server and of the client library's handler, goes through `promslog`. Its logfmt and JSON output escape the message and every attribute value, so logged data cannot break a line or forge a field. The proxy does not encode or truncate logged values itself, and it has no access log, so request URIs and headers are not logged.
+- Every log record goes through `promslog`, including those of the HTTP server, the client library's handler and exporter-toolkit, and the standard `log` package's output, which `slog.SetDefault` redirects. Its logfmt and JSON output escape the message and every attribute value, so logged data cannot break a line or forge a field. The proxy does not encode logged values itself, and it has no access log, so request URIs and headers are not logged.
+- Length is the exception. `slog` writes values in full, and the proxy logs data from Pushgateway on every failed scrape, so unbounded values would let anyone who can push grow the log by the size of what they pushed, at every scrape. Pushgateway itself does not log scraped content, so this is a risk the proxy adds. One handler in front of `promslog` cuts the message and every attribute value of every record to 1,024 bytes before escaping and marks the cut. A line is therefore bounded by its fixed number of attributes. Errors from parsing the command line are printed before logging starts and contain only the operator's input.
 
 A flaw in this handling is fixed in the upstream project and reaches the proxy through a dependency update, not through a workaround in the proxy's code.
 
@@ -307,9 +308,10 @@ internal/
   pushgateway/          upstream requests and response decoding
   proxy/                HTTP routing and the steps of one scrape
   selfmetrics/          the proxy's own metrics in their own registry
+  logging/              the handler that bounds the length of every log record
 ```
 
-Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`, `expiry` and `selfmetrics`. `pushgateway` also uses `expiry`, whose `Group` type it returns. `expiry` depends on none of them. It has no clock and no network.
+Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`, `expiry` and `selfmetrics`. `pushgateway` also uses `expiry`, whose `Group` type it returns. `main` also uses `logging`. `expiry` and `logging` depend on none of them. It has no clock and no network.
 
 `internal/expiry`:
 
@@ -330,7 +332,7 @@ Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`,
 
 `internal/proxy` routes the endpoint table, answers 405 and 404, serves `/-/healthy`, `/-/ready` and `/proxy/metrics`, and runs each scrape. A scrape passes its filtered families to `promhttp.HandlerFor` through a gatherer that returns them.
 
-`main.go` parses flags with kingpin, sets up `promslog` and `version`, validates `--ttl` and the other flags, assembles the parts, listens with exporter-toolkit's `web.ListenAndServe`, and handles signals.
+`main.go` parses flags with kingpin, sets up `version`, and `promslog` behind the bounding handler from `logging`, validates `--ttl` and the other flags, assembles the parts, listens with exporter-toolkit's `web.ListenAndServe`, and handles signals.
 
 ### Goroutines
 
