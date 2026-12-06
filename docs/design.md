@@ -102,22 +102,30 @@ This design depends on two properties of Pushgateway: it stores `dto.MetricFamil
 
 ### Writes between the two reads
 
-Test with a barrier between the upstream requests. Start with an expired sample X, let the proxy finish its JSON read, then push X again and add a new label set Y before serving the metrics response. This scrape omits X, even if its value changed, and returns Y. A subsequent scrape shows X if its refresh is within TTL. Also test a family just inside its TTL at request receipt that crosses the boundary during the reads: this scrape still includes it.
-
+The exclusion set depends only on the query API response and the scrape's receipt time. The metrics read never changes it. If sample X is expired at the first read and is pushed again before the second read, this scrape omits X, even if its value changed. A new label set Y added in between is returned. The next scrape shows X if its refresh is within TTL. A family just inside its TTL at request receipt stays included, however long the reads take.
 
 ## Compatibility and verification
 
 The proxy renders responses with its own copy of the client library. When Pushgateway is built with a newer library or changes its `/metrics` handler options, the two can differ in the rendering layer only: which formats are offered, name escaping and content encodings. The data itself always comes from the running Pushgateway. Updating the proxy's client library and matching Pushgateway's handler options brings the proxy up to date.
 
-At the start of implementation, select one stable release of official Prometheus Pushgateway and record its exact tag in the integration tests. Use direct scrapes of that release as the reference for the first proxy release. Use k0s as a deployment test environment.
+### Integration tests
 
-In addition, run the same comparison on a schedule against the latest Pushgateway release. A difference there means the rendering layer has drifted from upstream and the proxy's client library or handler options need updating.
+Run the proxy against the official Pushgateway container image. At the start of implementation, select one stable release and record its exact tag in the tests. Use direct scrapes of that release as the reference for the first proxy release. Run the same tests on a schedule against the latest Pushgateway release. A difference there means the rendering layer has drifted from upstream and the proxy's client library or handler options need updating.
 
-Run direct and proxied scrapes with identical Accept and Accept-Encoding headers against the same pushed dataset. Compare negotiated formats and content encodings, then compare decoded metrics, allowing for upstream process metrics that change between scrapes. Ignore sample ordering and differences in compressed bytes. With all data fresh, preserve every series. With expired data, the only omissions should be the matching expired samples.
+The tests need no Prometheus server. Go test code pushes metrics to Pushgateway, using protobuf pushes for native histograms, and scrapes Pushgateway both directly and through the proxy with the Accept and Accept-Encoding headers that Prometheus sends. Compare negotiated formats and content encodings, then compare decoded metrics, allowing for upstream process metrics that change between scrapes. Ignore sample ordering and differences in compressed bytes. With all data fresh, preserve every series. With expired data, the only omissions should be the matching expired samples.
 
-Test the same family name in two groups: with a 60-second TTL, push backup_files for cp-1 at second 0 and for cp-2 at second 30. At second 60, only the cp-2 sample should remain in that family, with its original value, labels and type.
+Tests that need expired data use a short TTL and wait well past it. They do not depend on exact timing.
 
-Verify partial POSTs, same-value refreshes, empty POSTs, full replacements, the exact TTL boundary, overlapping group labels, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families, and compare the decoded samples. Record supported combinations after testing. Verify resource use and latency under concurrent scrapes.
+Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
+
+### Unit tests
+
+The freshness decision takes the scrape's receipt time as an input. Unit tests supply it directly instead of waiting.
+
+- A family whose age equals the TTL is expired. A family just under the TTL is kept.
+- Within one scrape, every family is judged against the same receipt time.
+- Two groups with the same family name: with a 60-second TTL, write backup_files for cp-1 at second 0 and for cp-2 at second 30. At second 60, only the cp-2 sample remains in that family, with its original value, labels and type.
+- Writes between the two reads: build the exclusion set from a query API response in which X is expired, then filter a metrics payload in which X has been pushed again and Y has been added. X is omitted and Y is returned.
 
 ## Upstream references
 
