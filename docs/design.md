@@ -80,7 +80,7 @@ The proxy builds upstream paths the way Pushgateway registers them: the metrics 
 
 The proxy never retries an upstream request. The next scrape is the retry. Retrying inside the proxy would lengthen scrapes and multiply load on Pushgateway when it is already struggling.
 
-Upstream responses have no size limit. A limit would turn a large but valid store into failed scrapes. Memory use grows with the store and is measured as part of the verification below.
+Upstream responses have no size limit. A limit would turn a large but valid store into failed scrapes.
 
 Connections to Pushgateway are reused with the Go HTTP client's defaults.
 
@@ -219,6 +219,16 @@ This design depends on two properties of Pushgateway: it stores `dto.MetricFamil
 
 The exclusion set depends only on the query API response and the scrape's receipt time. The metrics read never changes it. If sample X is expired at the first read and is pushed again before the second read, this scrape omits X, even if its value changed. A new label set Y added in between is returned. The next scrape shows X if its refresh is within TTL. A family just inside its TTL at request receipt stays included, however long the reads take.
 
+### Concurrency
+
+Each scrape is handled on its own, with its own receipt time and its own two upstream reads. Concurrent scrapes, for example from a pair of Prometheus servers, are not coalesced: sharing reads would judge one scrape by another's receipt time.
+
+The proxy has no concurrency limit of its own. Operators who need one can use the request rate limit in exporter-toolkit's web configuration file.
+
+Both upstream responses are read completely before filtering, because the client library's handler needs the full list of families.
+
+The project does not define performance targets.
+
 ### Errors
 
 Prometheus treats any status other than 200 as a failed scrape and shows the status in the error. The status codes therefore tell a person what failed, not Prometheus what to do.
@@ -253,7 +263,7 @@ The tests need no Prometheus server. Go test code pushes metrics to Pushgateway,
 
 Tests that need expired data use a short TTL and wait well past it. They do not depend on exact timing.
 
-Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Check the error statuses, including 504 on an upstream timeout, and that error bodies carry no upstream details. Check that the proxy's own metrics and the proxied metrics never mix. Cover pushed families that share a name with Pushgateway's own metrics, and a Pushgateway restart with a persistence file. Record supported combinations after testing. Measure resource use and latency under concurrent scrapes.
+Cover partial POSTs, same-value refreshes, empty POSTs, full replacements, the same family name in two groups, overlapping group labels, body labels overwritten by the grouping key, the added empty `instance` label, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families. Check the endpoint table: 405 with `Allow` for other methods, 404 for other paths, and `/-/ready` following Pushgateway's readiness. Check the error statuses, including 504 on an upstream timeout, and that error bodies carry no upstream details. Check that the proxy's own metrics and the proxied metrics never mix. Cover pushed families that share a name with Pushgateway's own metrics, and a Pushgateway restart with a persistence file. Record supported combinations after testing.
 
 ### Unit tests
 
