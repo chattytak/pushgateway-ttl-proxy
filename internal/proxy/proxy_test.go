@@ -273,7 +273,7 @@ func TestScrapeRecordsExpiredCounts(t *testing.T) {
 	b := body(t, s.do(http.MethodGet, "/proxy/metrics", nil))
 	for _, want := range []string{
 		"pushgateway_ttl_proxy_last_scrape_expired_families 2",
-		"pushgateway_ttl_proxy_last_scrape_expired_samples 2",
+		"pushgateway_ttl_proxy_last_scrape_expired_metrics 2",
 		`pushgateway_ttl_proxy_upstream_requests_total{request="query_api",result="success"} 1`,
 		`pushgateway_ttl_proxy_upstream_requests_total{request="metrics",result="success"} 1`,
 	} {

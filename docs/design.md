@@ -219,7 +219,7 @@ Prometheus already records `up` and `scrape_duration_seconds` for the proxied sc
 
 - `pushgateway_ttl_proxy_build_info` and the standard Go and process metrics.
 - Upstream requests by request (`query_api`, `metrics`, `ready`) and result (`success`, `error`, `timeout`), as the counter `pushgateway_ttl_proxy_upstream_requests_total` and the histogram `pushgateway_ttl_proxy_upstream_request_duration_seconds`. The duration includes reading and decoding the response. A request canceled because the scraper disconnected counts as `error`. These show whether the proxy or Pushgateway is slow and which failure occurred.
-- `pushgateway_ttl_proxy_last_scrape_expired_families` and `pushgateway_ttl_proxy_last_scrape_expired_samples`: the numbers of families, counted per group, and metrics expired in the most recent scrape that read the query API. A histogram or summary counts as one. A high count for live jobs suggests a TTL that is too short.
+- `pushgateway_ttl_proxy_last_scrape_expired_families` and `pushgateway_ttl_proxy_last_scrape_expired_metrics`: the numbers of families, counted per group, and metrics expired in the most recent scrape that read the query API. A histogram or summary counts as one. A high count for live jobs suggests a TTL that is too short.
 
 They are served at `/proxy/metrics` under `--web.route-prefix`, on the same listener. Prometheus scrapes them as a separate job by setting `metrics_path`. The path does not overlap Pushgateway's routes and stays outside `/-/`, which Pushgateway uses for its own lifecycle endpoints.
 

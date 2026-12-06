@@ -161,7 +161,7 @@ func (p *proxy) scrape(w http.ResponseWriter, r *http.Request) {
 
 	p.cfg.Logger.Debug("scrape served",
 		"expired_families", expiredFamilies,
-		"expired_samples", len(set),
+		"expired_metrics", len(set),
 		"families", len(families),
 		"duration", time.Since(begin),
 	)

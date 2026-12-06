@@ -42,7 +42,7 @@ type Metrics struct {
 	requests        *prometheus.CounterVec
 	durations       *prometheus.HistogramVec
 	expiredFamilies prometheus.Gauge
-	expiredSamples  prometheus.Gauge
+	expiredMetrics  prometheus.Gauge
 }
 
 // New returns the proxy's metrics in a new registry, together with the build
@@ -66,10 +66,10 @@ func New() *Metrics {
 			Name:      "last_scrape_expired_families",
 			Help:      "Families, counted per push group, that were expired in the most recent scrape that read the query API.",
 		}),
-		expiredSamples: prometheus.NewGauge(prometheus.GaugeOpts{
+		expiredMetrics: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace,
-			Name:      "last_scrape_expired_samples",
-			Help:      "Samples that were expired in the most recent scrape that read the query API.",
+			Name:      "last_scrape_expired_metrics",
+			Help:      "Metrics, one per label set so that a histogram or summary counts once, that were expired in the most recent scrape that read the query API.",
 		}),
 	}
 	m.registry.MustRegister(
@@ -79,7 +79,7 @@ func New() *Metrics {
 		m.requests,
 		m.durations,
 		m.expiredFamilies,
-		m.expiredSamples,
+		m.expiredMetrics,
 	)
 	for _, request := range Requests {
 		for _, result := range []string{ResultSuccess, ResultError, ResultTimeout} {
@@ -99,8 +99,8 @@ func (m *Metrics) ObserveUpstream(request, result string, duration time.Duration
 	m.durations.WithLabelValues(request, result).Observe(duration.Seconds())
 }
 
-// SetExpired records the numbers of families and samples expired in a scrape.
-func (m *Metrics) SetExpired(families, samples int) {
+// SetExpired records the numbers of families and metrics expired in a scrape.
+func (m *Metrics) SetExpired(families, metrics int) {
 	m.expiredFamilies.Set(float64(families))
-	m.expiredSamples.Set(float64(samples))
+	m.expiredMetrics.Set(float64(metrics))
 }
