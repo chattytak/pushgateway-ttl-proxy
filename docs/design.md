@@ -25,7 +25,13 @@ Test with a barrier between the upstream requests. Start with an expired sample 
 
 ## Compatibility and verification
 
-Compare direct and proxied scrapes from a pinned upstream release. Verify partial POSTs, same-value refreshes, empty POSTs, full replacements, the exact TTL boundary, overlapping group labels, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families, and compare the decoded samples. Record supported combinations after testing. Verify resource use and latency under concurrent scrapes.
+At the start of implementation, select one stable release of official Prometheus Pushgateway and record its exact tag in the integration tests. Use direct scrapes of that release as the reference for the first proxy release. Use k0s as a deployment test environment.
+
+Run direct and proxied scrapes with identical Accept and Accept-Encoding headers against the same pushed dataset. Compare negotiated formats and content encodings, then compare decoded metrics, allowing for upstream process metrics that change between scrapes. Ignore sample ordering and differences in compressed bytes. With all data fresh, preserve every series. With expired data, the only omissions should be the matching expired samples.
+
+Test the same family name in two groups: with a 60-second TTL, push backup_files for cp-1 at second 0 and for cp-2 at second 30. At second 60, only the cp-2 sample should remain in that family, with its original value, labels and type.
+
+Verify partial POSTs, same-value refreshes, empty POSTs, full replacements, the exact TTL boundary, overlapping group labels, concurrent pushes and upstream failures. Exercise negotiated exposition formats and content encodings, including histogram families, and compare the decoded samples. Record supported combinations after testing. Verify resource use and latency under concurrent scrapes.
 
 ## Upstream references
 
