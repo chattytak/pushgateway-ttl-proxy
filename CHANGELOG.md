@@ -12,4 +12,6 @@ First release.
 - Read-only: GET on the metrics path, `/-/healthy`, `/-/ready` and `/proxy/metrics`. Other methods get 405 and other paths 404.
 - Reads Pushgateway's metrics as protobuf and renders them with the Prometheus client library, negotiating formats and encodings as Pushgateway does.
 - Listening, TLS and authentication flags from exporter-toolkit, and TLS and authentication towards Pushgateway through `--pushgateway.http-config-file`.
+- Own metrics at `/proxy/metrics`: upstream request counts and durations, and the numbers of families and metrics expired in the most recent scrape.
+- Every log message and value is cut to 1,024 bytes, so data from Pushgateway cannot grow log lines without bound.
 - Tested against Pushgateway v1.11.5.
