@@ -6,6 +6,8 @@ The purpose of this project is to provide logical TTL through a proxy, without p
 
 The proxy serves Prometheus scrapes from a configured Pushgateway. Clients continue to write directly to Pushgateway. Filtering affects only the scrape response. Pushgateway retains its stored metrics. The design applies to standalone and sidecar deployments.
 
+Deleting groups that are no longer pushed is out of scope. It would make the proxy write to Pushgateway, need write credentials, and lose pushes that arrive between a read and a `DELETE`. Separate tools delete groups by the age of `push_time_seconds`, and the README explains how to combine one with the proxy: with an age limit of at least the TTL, deletion removes only groups whose families are already hidden, because a successful write sets `push_time_seconds` to the same time as the `time_stamp` of the families it writes.
+
 ## Architecture
 
 ```mermaid
