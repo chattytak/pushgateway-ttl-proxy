@@ -41,7 +41,7 @@ jobs:
           go-version: stable
           check-latest: true
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - id: decide
         name: Decide whether a release is due
         run: .github/scripts/auto-release.sh
