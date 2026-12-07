@@ -237,7 +237,11 @@ The value uses Go duration syntax, as parsed by [`time.ParseDuration`](https://p
 
 `--ttl=0` disables expiry. The proxy then serves everything Pushgateway stores, as a direct scrape would. A negative value is rejected at startup.
 
-The first release applies this one TTL to every family. Later releases may add overrides that select a different TTL, including 0, by grouping labels. To allow that without breaking existing configurations, the freshness decision looks up the TTL for each family from its group's labels and its name, and `--ttl` keeps its meaning as the TTL for families that no override matches.
+One TTL applies to every family. Different TTLs for different jobs are achieved by running one proxy per TTL and selecting each job's series from one of them with `metric_relabel_configs` in Prometheus, as the README shows. Overrides inside the proxy were considered and are not planned ([#27](https://github.com/chattytak/pushgateway-ttl-proxy/issues/27)):
+
+- The finest useful unit is the family within a group, since all its metrics share one write time. The freshness decision already looks up the TTL for each family from its group's labels and its name, and finer lookup would bring no benefit.
+- Rules that Prometheus users can read would reuse `relabel_config` from `prometheus/prometheus` or the matchers of Alertmanager's routes. Both live in large modules, `prometheus/common` has no matching logic, and copying the code goes against the [implementation policy](#implementation-policy).
+- A TTL is mostly needed when the senders are not fully under control, and users who know their senders well enough to write finer rules can delete stale groups instead.
 
 ### Pushgateway connection
 
