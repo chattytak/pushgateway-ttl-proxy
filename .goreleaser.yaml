@@ -70,9 +70,9 @@ dockers_v2:
       "org.opencontainers.image.licenses": "Apache-2.0"
       "org.opencontainers.image.created": "{{ .Date }}"
 
-changelog:
-  # Release notes come from CHANGELOG.md.
-  disable: true
+# Release notes come from CHANGELOG.md through --release-notes, which makes
+# GoReleaser skip its own changelog. Do not set changelog.disable: it skips
+# the step that reads --release-notes too, and the release body is empty.
 
 release:
   github:
