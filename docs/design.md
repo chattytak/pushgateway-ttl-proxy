@@ -294,6 +294,10 @@ The proxy is read-only. It serves what scrapers need from Pushgateway, plus its 
 
 All paths are under `--web.route-prefix`, as in Pushgateway.
 
+`/-/ready` reports whether Pushgateway, the proxy's one dependency, is available, as Kubernetes [recommends for readiness probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/) when an app depends on a back-end service. `/-/healthy` checks only the proxy, as a liveness probe should, so a Pushgateway outage never restarts the proxy.
+
+`/-/ready` does not reflect data that the proxy cannot handle, such as a query API response that fails validation. Such data makes every proxy reading the same Pushgateway fail alike, so marking them unready would leave no healthy Pod to send traffic to. In a sidecar deployment it would also cut off pushes, including the deletion that removes the data. Failed scrapes remain visible as `up` of 0 in Prometheus, in the proxy's log and in its own metrics.
+
 Any other method on any path returns 405 with `Allow: GET` and a body stating that the proxy is read-only and that pushes go to Pushgateway. GET on any other path returns 404. HEAD is not served either: Pushgateway registers its routes for GET only and [answers other methods with 405](https://github.com/julienschmidt/httprouter/blob/v1.3.0/router.go#L431-L439), and HEAD could not report the status of a scrape without performing it. This covers Pushgateway's push API, its web UI, `/api/v1/*`, `/debug/pprof/*` and `/-/quit`. The web UI embeds stored data that cannot be filtered and offers deletion. Anyone who needs these goes to Pushgateway directly.
 
 Requests from scrapers never reach Pushgateway. The proxy's upstream requests use fixed paths and headers. Client input is interpreted only by the client library's handler, which reads the Accept and Accept-Encoding headers and the `name[]` query parameter.
