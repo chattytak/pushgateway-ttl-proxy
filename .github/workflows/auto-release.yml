@@ -1,0 +1,96 @@
+name: auto-release
+
+# Publishes a patch release without a human when main has only Dependabot
+# changes to what is distributed since the last release, or when rebuilding
+# the last release with the latest Go fixes a vulnerability. See "Automatic
+# patch releases" in docs/design.md.
+
+on:
+  schedule:
+    - cron: '29 5 * * *'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Decide and explain, but release nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-release
+
+jobs:
+  decide:
+    name: decide
+    if: github.repository == 'chattytak/pushgateway-ttl-proxy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.decide.outputs.tag }}
+      ref: ${{ steps.decide.outputs.ref }}
+      baseline: ${{ steps.decide.outputs.baseline }}
+      notes: ${{ steps.decide.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+      - id: decide
+        name: Decide whether a release is due
+        run: .github/scripts/auto-release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry-run || false }}
+
+  # The commit to release has not necessarily been tested as it is, because
+  # main does not require pull requests to be up to date before merging.
+  test:
+    name: test
+    needs: decide
+    if: needs.decide.outputs.tag != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.decide.outputs.ref }}
+      baseline: ${{ needs.decide.outputs.baseline }}
+
+  tag:
+    name: tag
+    needs: [decide, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.decide.outputs.ref }}
+      - name: Push the tag
+        env:
+          TAG: ${{ needs.decide.outputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "$TAG" -m "$TAG"
+          git push origin "refs/tags/$TAG"
+
+  # A tag pushed with GITHUB_TOKEN does not start the release workflow, so it
+  # is called here.
+  release:
+    name: release
+    needs: [decide, tag]
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.decide.outputs.tag }}
+      notes: ${{ needs.decide.outputs.notes }}
