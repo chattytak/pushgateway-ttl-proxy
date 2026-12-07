@@ -621,6 +621,7 @@ CI runs on GitHub Actions and follows what Pushgateway's own workflows check, wi
 | integration | Integration tests against the reference Pushgateway image | Pull requests and pushes | Yes |
 | integration-latest | The same tests against the latest Pushgateway image | Daily | No. A failure notifies the maintainer |
 | performance | The [performance check](#performance-check) against the reference Pushgateway image | Pull requests and pushes | Yes |
+| release-snapshot | GoReleaser in snapshot mode: builds the archives, SBOMs and images as a release would, without publishing, and runs the image's `--version` | Pull requests and pushes | Yes |
 
 - Tests run on the latest stable Go release only.
 - There is no coverage threshold.
@@ -668,7 +669,10 @@ Version numbers do not track Pushgateway, because the proxy needs its own fix re
 - GoReleaser builds the binaries with version information from `prometheus/common/version`, the archives, the checksums, the images with `dockers_v2`, and an SBOM for each archive with Syft.
 - A release starts when a `v*` tag is pushed. The release workflow alone receives `packages: write` and publishes with `GITHUB_TOKEN`. No other secret is needed. GHCR packages created this way inherit the repository's public visibility, and public images can be pulled anonymously.
 - `actions/attest` creates build provenance attestations for the archives and the image. Users verify them with `gh attestation verify`.
-- `CHANGELOG.md` is written by hand. Changes collect under "Unreleased", and the maintainer renames that heading to the version before tagging. The release workflow takes the release notes from that version's section and fails if there is none. Changes that touch the compatibility promises are called out.
+- `CHANGELOG.md` is written by hand. Changes collect under "Unreleased", and the maintainer renames that heading to the version before tagging. The release workflow takes the release notes from that version's section and fails if there is none. A pre-release tag such as `v0.2.0-rc.1` uses the section of the version it leads to, `0.2.0`, unless it has a section of its own. Changes that touch the compatibility promises are called out.
+- Pre-release tags become GitHub pre-releases, and their images get only the version tag, not `latest`. A release can be tried as a pre-release first, because publishing to GHCR and creating attestations run only in the release workflow.
+- The repository has [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases) enabled. Once a release is published, its tag cannot be moved and its assets cannot be changed. GoReleaser creates each release as a draft, uploads the assets and publishes it last, so a failed run leaves a draft that can be retried, while a fix to a published release needs a new version.
+- Pull requests do not exercise the release workflow, so the `release-snapshot` job builds everything a release builds. Only logging in to GHCR, pushing and attesting remain untested until a release runs.
 - The release workflow uses GoReleaser 2.x, the latest within that major version, and installs Syft, QEMU and Buildx for the SBOMs and the multi-architecture image. The `Dockerfile` pins the base image by digest, and Dependabot updates the digest.
 
 ### License notices in artifacts
