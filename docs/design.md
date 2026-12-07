@@ -114,10 +114,11 @@ flowchart LR
     classDef own fill:#ffe0b2,stroke:#e65100,color:#000
     classDef upstream fill:#bbdefb,stroke:#0d47a1,color:#000
     classDef stdlib fill:#e0e0e0,stroke:#424242,color:#000
-    linkStyle 17,18,19,20,21,22,23 stroke:#6a1b9a,stroke-width:2px
+    linkStyle 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 stroke:#212121,stroke-width:2.5px
+    linkStyle 17,18,19,20,21,22,23 stroke:#bdbdbd,stroke-width:1px,stroke-dasharray:3 3
 ```
 
-Orange boxes are the proxy's own code, blue boxes are Prometheus libraries, and grey boxes are the Go standard library. Purple lines are log records: every part that logs, including the libraries and the standard `log` package, writes through the one bounding handler into `promslog`.
+Orange boxes are the proxy's own code, blue boxes are Prometheus libraries, and grey boxes are the Go standard library. Thick lines carry requests, data and the proxy's own metrics. Thin grey dashed lines are log records: every part that logs, including the libraries and the standard `log` package, writes through the one bounding handler into `promslog`.
 
 | Part | Upstream code that does the work | The proxy's own code |
 |---|---|---|
