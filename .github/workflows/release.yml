@@ -3,11 +3,24 @@ name: release
 # Publishes a release when a v* tag is pushed: archives, checksums, SBOMs and
 # the container image, with build provenance attestations. This workflow
 # alone may write packages. It needs no secret besides GITHUB_TOKEN.
+#
+# The auto-release workflow calls it with a tag it has pushed and release
+# notes of its own. A pushed tag takes its notes from CHANGELOG.md.
 
 on:
   push:
     tags:
       - 'v*'
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag to release, already pushed
+        type: string
+        required: true
+      notes:
+        description: Release notes in Markdown
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -25,6 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -44,12 +58,18 @@ jobs:
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
         run: dirname "$SYFT" >> "$GITHUB_PATH"
-      # A pre-release such as v0.2.0-rc.1 uses the section of the version it
-      # leads to, 0.2.0, unless CHANGELOG.md has a section of its own.
-      - name: Take the release notes from CHANGELOG.md
+      # Notes given by the caller are used as they are. Otherwise they come
+      # from CHANGELOG.md, where a pre-release such as v0.2.0-rc.1 uses the
+      # section of the version it leads to, 0.2.0, unless it has its own.
+      - name: Write the release notes
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          NOTES: ${{ inputs.notes }}
         run: |
+          if [ -n "$NOTES" ]; then
+            printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+            exit 0
+          fi
           version="${TAG#v}"
           for v in "$version" "${version%%-*}"; do
             awk -v v="$v" '
@@ -71,7 +91,7 @@ jobs:
           args: release --clean --release-notes=${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+          GORELEASER_CURRENT_TAG: ${{ inputs.tag || github.ref_name }}
       - name: Find the image digest
         id: image
         run: |
