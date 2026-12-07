@@ -2,6 +2,8 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org/). Changes to the [compatibility promises](docs/design.md#compatibility-promises) are called out.
 
+Patch releases that only update dependencies or Go are published automatically and are listed only on the [releases page](https://github.com/chattytak/pushgateway-ttl-proxy/releases). See [automatic patch releases](docs/design.md#automatic-patch-releases).
+
 ## Unreleased
 
 ## 0.1.0 - 2026-12-07

@@ -622,6 +622,7 @@ CI runs on GitHub Actions and follows what Pushgateway's own workflows check, wi
 | integration-latest | The same tests against the latest Pushgateway image | Daily | No. A failure notifies the maintainer |
 | performance | The [performance check](#performance-check) against the reference Pushgateway image | Pull requests and pushes | Yes |
 | release-snapshot | GoReleaser in snapshot mode: builds the archives, SBOMs and images as a release would, without publishing, and runs the image's `--version` | Pull requests and pushes | Yes |
+| auto-release | Decides whether an [automatic patch release](#automatic-patch-releases) is due and, if so, runs the jobs above except govulncheck on the commit to release, then tags and releases it | Daily | No. A failure notifies the maintainer |
 
 - Tests run on the latest stable Go release only.
 - There is no coverage threshold.
@@ -674,6 +675,26 @@ Version numbers do not track Pushgateway, because the proxy needs its own fix re
 - The repository has [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases) enabled. Once a release is published, its tag cannot be moved and its assets cannot be changed. GoReleaser creates each release as a draft, uploads the assets and publishes it last, so a failed run leaves a draft that can be retried, while a fix to a published release needs a new version.
 - Pull requests do not exercise the release workflow, so the `release-snapshot` job builds everything a release builds. Only logging in to GHCR, pushing and attesting remain untested until a release runs.
 - The release workflow uses GoReleaser 2.x, the latest within that major version, and installs Syft, QEMU and Buildx for the SBOMs and the multi-architecture image. The `Dockerfile` pins the base image by digest, and Dependabot updates the digest.
+
+### Automatic patch releases
+
+Fixes in dependencies and in Go reach users only through a release, and the project is meant to need little maintenance. A daily workflow therefore publishes a patch release without a human in two cases:
+
+- **Dependency updates.** Every commit on `main` since the last release is authored by Dependabot, and at least one of them changes what is distributed: `go.mod`, `go.sum` or the `Dockerfile`. Updates to GitHub Actions alone do not trigger a release. The release is made from `main`.
+- **Go fixes.** govulncheck, in binary mode, finds vulnerabilities in code that the last release's amd64 binary calls, and some of them are gone when the same commit is built with the latest Go. The release is made from the last release's commit, so changes by humans that are waiting on `main` are not released with it. Vulnerable dependencies are left to Dependabot's security updates and the first case.
+
+A commit by anyone other than Dependabot, the maintainer included, stops the first case, and such changes are released by a human with an entry in `CHANGELOG.md`. Nothing is released automatically while the newest tag is a pre-release, or before the first release.
+
+Automatic releases are patch releases. They change only what the proxy is built with, not its code, so they add no feature and leave the [compatibility promises](#compatibility-promises) as they are, which [Semantic Versioning's FAQ](https://semver.org/#what-should-i-do-if-i-update-my-own-dependencies-without-changing-the-public-api) treats as a patch-level change. A dependency update can still change behavior that the promises leave to the libraries, such as rendering details, and the integration tests only report those differences. Dependabot does not propose updates to a new major version of a Go module, which has a different module path, and the base image is pinned by digest under a tag without a version, so the updates that reach an automatic release stay within each dependency's major version. Major updates of GitHub Actions still wait for a human under the auto-merge rule.
+
+How it works:
+
+- The `auto-release` workflow runs daily and on demand. A manual run can be a dry run, which only explains the decision.
+- `.github/scripts/auto-release.sh` makes the decision and writes it to the job summary. It downloads the last release's amd64 archive, builds the commit to release with the latest Go, and compares the vulnerabilities govulncheck reports in both. govulncheck is pinned to a version in the workflow and is updated by hand.
+- Required checks on `main` do not require pull requests to be up to date, so the commit to release has not necessarily been tested as it is. The workflow runs the CI jobs on it first, with the performance check compared against the last release.
+- The workflow pushes an annotated tag for the next patch version with `GITHUB_TOKEN`. A tag pushed that way does not start the release workflow, so the same run calls the release workflow with the tag and its own release notes.
+- `main` accepts changes only through pull requests, so an automatic release cannot add a section to `CHANGELOG.md`. Its release notes list the commits it contains, the Go version and the vulnerabilities it fixes, and only the release page records it. The next human release's section covers the changes since the last human release.
+- The release workflow called this way runs with the context of the calling run on `main`, so the source ref recorded in the attestations of an automatic release is `refs/heads/main`, not the tag. `gh attestation verify` with `-R` checks the repository and not the ref, so it accepts both kinds of release.
 
 ### License notices in artifacts
 
@@ -742,7 +763,7 @@ The README serves users and links to this document for reasons. In order:
 - Dependabot opens one grouped pull request per ecosystem each month for Go modules, GitHub Actions and the distroless base image, as Pushgateway does for its modules and actions.
 - The reference Pushgateway image of the integration tests is recorded in Go code, which Dependabot does not update. Changing the reference is a deliberate choice, and the daily integration-latest job already watches the latest release.
 - Dependabot waits seven days after a release before proposing it, using its `cooldown` option, so that a broken or malicious release is likely to be withdrawn first. Security updates do not wait.
-- Dependabot security updates are enabled, so vulnerable dependencies get pull requests without waiting for the monthly run.
+- Dependabot security updates are enabled, so vulnerable dependencies get pull requests without waiting for the monthly run. Once merged, they are released by the [automatic patch releases](#automatic-patch-releases).
 - A workflow enables auto-merge on Dependabot pull requests except major updates, which `dependabot/fetch-metadata` identifies. GitHub merges them by rebasing once every required job passes, including the integration tests, which fail only on data differences. Auto-merge must be allowed in the repository settings. Major updates wait for a human.
 - The DCO app does not require a sign-off on commits authored by bots, so Dependabot's commits pass the DCO check.
 
