@@ -48,6 +48,7 @@ The proxy's own code is the expiry decision and filter, and the glue between ups
 flowchart LR
     S([Prometheus<br/>scraper])
     G([Pushgateway])
+    OUT([stderr])
 
     subgraph proxy [pushgateway-ttl-proxy]
         direction LR
@@ -72,13 +73,22 @@ flowchart LR
             PB["common/expfmt + client_model<br/>protobuf /metrics"]:::upstream
         end
 
-        subgraph support [Logs, flags and own metrics]
+        subgraph startup [Startup and signals]
+            direction TB
+            MAIN["main<br/>assembly, flag checks,<br/>signals, reload"]:::own
+            FLAGS["kingpin + exporter-toolkit<br/>+ promslog flag helpers"]:::upstream
+        end
+
+        subgraph metrics [Own metrics]
+            direction TB
+            SELF["selfmetrics<br/>metric definitions"]:::own
+            REG["client_golang registry<br/>and collectors"]:::upstream
+        end
+
+        subgraph logs [Logs: one path for every record]
             direction TB
             LOG["logging<br/>length bound"]:::own
             SLOG["common/promslog + log/slog<br/>levels, format, escaping"]:::upstream
-            FLAGS["kingpin + exporter-toolkit<br/>+ promslog flag helpers"]:::upstream
-            SELF["selfmetrics<br/>metric definitions"]:::own
-            REG["client_golang registry<br/>and collectors"]:::upstream
         end
     end
 
@@ -90,15 +100,24 @@ flowchart LR
     PG -. "groups, families" .-> EXP
     ROUTE --> EXP
     EXP -- "remaining families" --> NEG -- response --> S
-    LOG --> SLOG
-    SELF --> REG
+    ROUTE -- record --> SELF --> REG
+    MAIN --> FLAGS
+    MAIN -- "assemble, listen" --> WEB
+
+    MAIN -- log --> LOG
+    WEB -- "log: ErrorLog, exporter-toolkit" --> LOG
+    ROUTE -- "log: upstream failures, debug summary" --> LOG
+    NEG -- "log: ErrorLog" --> LOG
+    HC -- "log: standard log package, redirected by slog.SetDefault" --> LOG
+    LOG --> SLOG --> OUT
 
     classDef own fill:#ffe0b2,stroke:#e65100,color:#000
     classDef upstream fill:#bbdefb,stroke:#0d47a1,color:#000
     classDef stdlib fill:#e0e0e0,stroke:#424242,color:#000
+    linkStyle 17,18,19,20,21,22,23 stroke:#6a1b9a,stroke-width:2px
 ```
 
-Orange boxes are the proxy's own code, blue boxes are Prometheus libraries, and grey boxes are the Go standard library.
+Orange boxes are the proxy's own code, blue boxes are Prometheus libraries, and grey boxes are the Go standard library. Purple lines are log records: every part that logs, including the libraries and the standard `log` package, writes through the one bounding handler into `promslog`.
 
 | Part | Upstream code that does the work | The proxy's own code |
 |---|---|---|
