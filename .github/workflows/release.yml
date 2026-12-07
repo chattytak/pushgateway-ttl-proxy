@@ -44,20 +44,25 @@ jobs:
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
         run: dirname "$SYFT" >> "$GITHUB_PATH"
+      # A pre-release such as v0.2.0-rc.1 uses the section of the version it
+      # leads to, 0.2.0, unless CHANGELOG.md has a section of its own.
       - name: Take the release notes from CHANGELOG.md
         env:
           TAG: ${{ github.ref_name }}
         run: |
           version="${TAG#v}"
-          awk -v heading="## ${version}" '
-            index($0, heading) == 1 { found = 1; next }
-            found && /^## / { exit }
-            found { print }
-          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
-            echo "::error::CHANGELOG.md has no section for ${version}"
-            exit 1
-          fi
+          for v in "$version" "${version%%-*}"; do
+            awk -v v="$v" '
+              found && /^## / { exit }
+              $1 == "##" && $2 == v { found = 1; next }
+              found { print }
+            ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+              exit 0
+            fi
+          done
+          echo "::error::CHANGELOG.md has no section for ${version}"
+          exit 1
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: '~> v2'
