@@ -72,11 +72,7 @@ jobs:
       - name: Find the image digest
         id: image
         run: |
-          digest="$(jq -r '[.[] | select(.type == "Published Docker Image") | .extra.Digest][0]' dist/artifacts.json)"
-          if [ -z "$digest" ] || [ "$digest" = null ]; then
-            echo "::error::No published image in dist/artifacts.json"
-            exit 1
-          fi
+          digest="$(.github/scripts/image-digest.sh)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Attest the archives
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

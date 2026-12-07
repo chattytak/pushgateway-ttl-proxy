@@ -110,6 +110,7 @@ jobs:
           args: release --snapshot --clean
       - name: Check the built image
         run: |
+          .github/scripts/image-digest.sh
           image="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -m1 -E '^ghcr.io/chattytak/pushgateway-ttl-proxy:.*-amd64$')"
           docker run --rm "$image" --version
 
