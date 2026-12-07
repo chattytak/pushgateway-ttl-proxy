@@ -14,6 +14,12 @@ Jobs push to Pushgateway as usual. Prometheus scrapes the proxy instead of Pushg
 
 `push_time_seconds`, `push_failure_time_seconds` and Pushgateway's own metrics never expire.
 
+### Abandoned groups
+
+The proxy never deletes anything from Pushgateway, and Pushgateway [keeps every pushed series until it is deleted](https://prometheus.io/docs/practices/pushing/). When a grouping key contains a value that changes over time, such as a pod name or a job run ID, every new value creates a group that is never pushed again. The proxy hides the data of such groups, but they stay in Pushgateway's memory and persistence file, and the proxy still reads them on every scrape.
+
+To remove them, use stable grouping keys and let jobs delete their own groups when they are done, or run a separate tool that deletes groups whose `push_time_seconds` is older than a limit. Several open-source tools do this. Set that limit to at least `--ttl`. Every family in such a group is then already hidden by the proxy, so deleting the group changes nothing in the proxied scrapes except that its `push_time_seconds` and `push_failure_time_seconds` disappear.
+
 ## Getting started
 
 Run the proxy next to Pushgateway:
