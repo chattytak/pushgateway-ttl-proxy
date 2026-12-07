@@ -48,6 +48,35 @@ scrape_configs:
 
 The first job is an existing Pushgateway job with the target changed, and keeps `honor_labels: true` so that pushed `job` and `instance` labels win. Remove any job that scrapes Pushgateway directly, or Prometheus ingests the same series with and without expiry.
 
+### Different TTLs for different jobs
+
+The proxy applies one TTL to everything. To give some jobs a different TTL, run one proxy per TTL against the same Pushgateway, and let Prometheus keep each job's series from exactly one of them:
+
+```yaml
+scrape_configs:
+  # Everything except the daily backups, with a short TTL
+  - job_name: pushgateway
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway-ttl-proxy-2m:10091"]
+    metric_relabel_configs:
+      - source_labels: [job]
+        regex: "backup-.*"
+        action: drop
+
+  # The daily backups, with a TTL longer than a day
+  - job_name: pushgateway-daily
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway-ttl-proxy-26h:10091"]
+    metric_relabel_configs:
+      - source_labels: [job]
+        regex: "backup-.*"
+        action: keep
+```
+
+The `keep` and `drop` rules must match exactly the opposite series, so that no series is ingested twice or lost. Each proxy reads the whole Pushgateway on every scrape. The proxy itself has no per-job TTL; see [#27](https://github.com/chattytak/pushgateway-ttl-proxy/issues/27) for why.
+
 Binaries for Linux on amd64 and arm64 are attached to each [release](https://github.com/chattytak/pushgateway-ttl-proxy/releases), with checksums, SBOMs and build provenance attestations. Verify an archive or the image with `gh attestation verify`.
 
 ## Flags
