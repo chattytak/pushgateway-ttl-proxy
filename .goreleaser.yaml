@@ -78,3 +78,5 @@ release:
   github:
     owner: chattytak
     name: pushgateway-ttl-proxy
+  # Tags such as v0.2.0-rc.1 become GitHub pre-releases.
+  prerelease: auto
