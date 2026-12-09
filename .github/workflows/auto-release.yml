@@ -22,6 +22,25 @@ concurrency:
   group: auto-release
 
 jobs:
+  # GitHub disables scheduled workflows in a public repository after 60 days
+  # without repository activity, and does not say whether Dependabot's
+  # merges count. Re-enabling them every day keeps them running. The job
+  # alone holds actions: write and runs nothing but the API calls.
+  keepalive:
+    name: keepalive
+    if: github.repository == 'chattytak/pushgateway-ttl-proxy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable the scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for workflow in auto-release.yml govulncheck.yml integration-latest.yml; do
+            gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/enable"
+          done
+
   decide:
     name: decide
     if: github.repository == 'chattytak/pushgateway-ttl-proxy' && github.ref == 'refs/heads/main'
