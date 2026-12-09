@@ -6,7 +6,7 @@ Thank you for your interest in pushgateway-ttl-proxy.
 
 - Small fixes can go straight to a pull request.
 - New features and behavior changes start with an issue. Check them against the scope in the [design document](docs/design.md): the proxy provides TTL for Pushgateway's scrape output and leaves everything else to Pushgateway and the Prometheus libraries.
-- A design change updates `docs/design.md` in the same pull request.
+- A design change updates `docs/design.md`, and the code comes with it. Both can go in one pull request, or the design can go first in a pull request of its own and the code in a later one. A design that is turned down makes its code unneeded, so splitting them saves work. The choice is yours.
 
 ## Development
 
