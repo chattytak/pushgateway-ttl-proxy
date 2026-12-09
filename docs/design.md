@@ -215,6 +215,8 @@ A family expires when the receipt time minus its `time_stamp` is at least the TT
 
 Keep the implementation to the minimum necessary to provide TTL, using the Go standard library and upstream Prometheus libraries.
 
+The proxy's reads from Pushgateway and the responses it serves are built from the libraries that Pushgateway and Prometheus used before the proxy stood between them, so that the proxy stays as transparent as possible and compatible with both the server and the client. The proxy depends on those libraries only through their interfaces, not on details such as the wording of their messages, so that an update or change to a library can be taken from upstream quickly.
+
 Get upstream behavior by calling the upstream libraries. Do not reimplement what they provide by copying their code: copied code does not receive upstream fixes and breaks the rule that a dependency update brings the proxy up to date. A file that nevertheless contains code derived from a Prometheus project states its origin and the changes made, and keeps the original copyright notice, as the Apache License requires.
 
 The repository's `NOTICE` covers the project itself and code derived from Prometheus projects. Release artifacts embed their dependencies, so each release ships a `NOTICE` that also carries the notices of the dependencies it includes.
@@ -317,7 +319,7 @@ A later release may serve `GET /api/v1/metrics` with expired families removed, b
 Logging uses `promslog` from `prometheus/common` with the same flags and defaults as Pushgateway: `--log.level` (`debug`, `info`, `warn` or `error`, default `info`) and `--log.format` (`logfmt` or `json`, default `logfmt`).
 
 - At startup, the proxy logs its version and effective configuration, excluding secrets from the HTTP client configuration.
-- Upstream failures are logged at `warn` with their details, since error responses carry only fixed messages. A request canceled because the scraper disconnected is logged at `debug`. Startup and reload failures are logged at `error`.
+- Upstream failures are logged at `warn`, since error responses carry only fixed messages. A request canceled because the scraper disconnected is logged at `debug`. Startup and reload failures are logged at `error`.
 - A per-scrape summary, such as the number of expired families and the time taken, is logged only at `debug`. Scrapes arrive every few seconds per Prometheus server, and logging each one at `info` would flood the log.
 
 ### Metrics
@@ -362,7 +364,9 @@ The ground rule is that running the proxy must not carry more risk than running 
 - Requests from scrapers are parsed by Go's `net/http` and exporter-toolkit. The headers and query parameters the proxy uses are interpreted only by the client library's handler, as in Pushgateway. The proxy does not validate, rewrite or reject request URIs, headers or values beyond that.
 - Data from Pushgateway is decoded by `encoding/json` and `prometheus/common/expfmt`. Apart from the validation that freshness depends on, described in [Errors](#errors), the proxy does not sanitize metric names, label values or help text.
 - Every log record goes through `promslog`, including those of the HTTP server, the client library's handler and exporter-toolkit, and the standard `log` package's output, which `slog.SetDefault` redirects. Its logfmt and JSON output escape the message and every attribute value, so logged data cannot break a line or forge a field. The proxy does not encode logged values itself, and it has no access log, so request URIs and headers are not logged.
-- Length is the exception. `slog` writes values in full, and the proxy logs data from Pushgateway on every failed scrape, so unbounded values would let anyone who can push grow the log by the size of what they pushed, at every scrape. Pushgateway itself does not log scraped content, so this is a risk the proxy adds. One handler in front of `promslog` cuts the message and every attribute value of every record to 1,024 bytes before escaping and marks the cut. A line is therefore bounded by its fixed number of attributes. Errors from parsing the command line are printed before logging starts and contain only the operator's input.
+- The proxy logs structured records, whose message and attributes are separate. Data that an attacker controls, such as pushed content or what a connecting client sends, is never part of a message and is logged only at `debug`, as an attribute.
+- Unstructured lines that a library hands over with data already embedded are logged as the library wrote them, because removing the data from them would depend on the library's wording, which the proxy does not couple to.
+- Length is the exception. `slog` writes values in full, and with `debug` logging the proxy logs data from Pushgateway on every failed scrape, so unbounded values would let anyone who can push grow the log by the size of what they pushed, at every scrape. Pushgateway logs pushed data only when a push arrives, not at every scrape, so this is a risk the proxy adds. One handler in front of `promslog` cuts the message and every attribute value of every record to 1,024 bytes before escaping and marks the cut. A line is therefore bounded by its fixed number of attributes. Errors from parsing the command line are printed before logging starts and contain only the operator's input.
 
 A flaw in this handling is fixed in the upstream project and reaches the proxy through a dependency update, not through a workaround in the proxy's code.
 
@@ -463,7 +467,7 @@ Prometheus treats any status other than 200 as a failed scrape and shows the sta
 
 503 is used only by `/-/ready`.
 
-Error bodies are short fixed messages, such as `upstream metrics read failed`. Upstream response bodies, addresses and other details go to the log only, so the proxy does not expose Pushgateway internals.
+Error bodies are short fixed messages, such as `upstream metrics read failed`. Addresses and other details go to the log only, so the proxy does not expose Pushgateway internals.
 
 The proxy completes both upstream reads and the filtering before it writes the first byte of the response. Every upstream failure is therefore reflected in the status code. When the scraper disconnects, the proxy cancels its outstanding upstream requests.
 
@@ -507,7 +511,7 @@ Dependencies point one way: `main` uses `proxy`, and `proxy` uses `pushgateway`,
 - `Session.QueryAPI(ctx)` reads and validates `/api/v1/metrics` into `expiry.Group` values that keep only what freshness needs: group labels, each family's `time_stamp` and each sample's labels.
 - `Session.Metrics(ctx)` reads `/metrics` as delimited protobuf with `escaping=allow-utf-8`.
 - `Session.Ready(ctx)` queries `/-/ready`.
-- Errors distinguish unreachable, non-200, invalid, timed out and canceled, which map to 502 or 504 and to the result label of the proxy's own metrics. Canceled means the scraper disconnected, so no response is sent. Error messages carry upstream details, including up to 512 bytes of a non-200 response body, for the log only.
+- Errors distinguish unreachable, non-200, invalid, timed out and canceled, which map to 502 or 504 and to the result label of the proxy's own metrics. Canceled means the scraper disconnected, so no response is sent. Error messages carry upstream details for the log only.
 
 `internal/proxy` routes the endpoint table, answers 405 and 404, serves `/-/healthy`, `/-/ready` and `/proxy/metrics`, and runs each scrape. A scrape passes its filtered families to `promhttp.HandlerFor` through a gatherer that returns them.
 
