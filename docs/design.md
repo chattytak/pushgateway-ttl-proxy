@@ -229,6 +229,14 @@ The project builds with the latest stable Go release. The `go` directive in `go.
 
 Version information comes from `version` in `prometheus/common`, as in Pushgateway. It is set at build time, printed by `--version` and exposed as `pushgateway_ttl_proxy_build_info`.
 
+### Errors
+
+1. A package defines its own error type only when its callers must act on the kind of failure, such as choosing a response status, a metric label or how to log it. A failure that is only reported is returned as a plain error, wrapping the original error when context is added.
+2. The package that detects a failure defines its error type, and its functions return every failure they report to their callers as that type, with any lower-level error wrapped inside as the cause. A caller then never receives an error whose kind it cannot tell.
+3. An error type carries only what its callers need to decide what to do: what was attempted and a kind of failure from a fixed set. Data that an attacker controls stays inside the wrapped error, so that callers can keep it to `debug` logging as the [threat model](#threat-model) requires.
+4. Callers tell errors apart by type, with `errors.As`, never by their text. An error that is not of the expected type is treated as a failure of unknown kind, in the most conservative way.
+5. Errors from a library are told apart only by the types and values that the library documents, never by their wording.
+
 ## Configuration
 
 ### TTL
