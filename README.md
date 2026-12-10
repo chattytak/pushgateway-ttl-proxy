@@ -25,7 +25,7 @@ To remove them, use stable grouping keys and let jobs delete their own groups wh
 Run the proxy next to Pushgateway:
 
 ```sh
-docker run -d -p 10091:10091 ghcr.io/chattytak/pushgateway-ttl-proxy:v0.1.0 \
+docker run -d -p 10091:10091 ghcr.io/chattytak/pushgateway-ttl-proxy:v0.1.1 \
   --ttl=1h --pushgateway.url=http://pushgateway:9091
 ```
 
@@ -155,7 +155,7 @@ spec:
             capabilities:
               drop: ["ALL"]
         - name: ttl-proxy
-          image: ghcr.io/chattytak/pushgateway-ttl-proxy:v0.1.0
+          image: ghcr.io/chattytak/pushgateway-ttl-proxy:v0.1.1
           args:
             - --ttl=1h
             - --pushgateway.url=http://localhost:9091
@@ -219,7 +219,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ttl-proxy
-          image: ghcr.io/chattytak/pushgateway-ttl-proxy:v0.1.0
+          image: ghcr.io/chattytak/pushgateway-ttl-proxy:v0.1.1
           args:
             - --ttl=1h
             - --pushgateway.url=http://pushgateway:9091
