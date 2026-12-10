@@ -188,8 +188,11 @@ func (s Session) Ready(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// As in the other reads, an error from closing the body does not fail
+	// the request: the status has already been checked.
 	_, _ = io.Copy(io.Discard, resp.Body)
-	return resp.Body.Close()
+	_ = resp.Body.Close()
+	return nil
 }
 
 // get sends a GET request with fixed headers. It returns the response only
