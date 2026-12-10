@@ -6,7 +6,7 @@ Patch releases that only update dependencies or Go are published automatically a
 
 ## Unreleased
 
-- Data that pushers control is no longer logged above `debug`. An invalid response from Pushgateway is logged at `warn` with the request, the kind of failure and a reason, and its error, which can quote pushed data, only at `debug`. Errors reported while a metrics response is written are logged at `error` without detail, and in full at `debug`.
+- Data that pushers control is no longer logged above `debug`. An invalid response from Pushgateway is logged at `warn` with the request, the kind of failure and a reason, and its error, which can quote pushed data, only at `debug`. Errors reported while a metrics response is written are logged at `warn` without detail, and in full at `debug`.
 - The body of a non-200 answer from Pushgateway is no longer read or logged. The error carries the status line.
 
 ## 0.1.0 - 2026-12-07
