@@ -439,7 +439,7 @@ func captureLogs(t *testing.T) (*slog.Logger, func() []logRecord) {
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return logger, func() []logRecord {
 		var records []logRecord
-		for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
 			var r logRecord
 			if err := json.Unmarshal([]byte(line), &r); err != nil {
 				t.Fatalf("log line %q: %v", line, err)
