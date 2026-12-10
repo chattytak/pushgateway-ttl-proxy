@@ -236,9 +236,8 @@ func classify(ctx context.Context, request Request, kind Kind, reason string, er
 // invalid returns an Error for an invalid response. The reason is taken from
 // the reasonError that err wraps, and is "unknown" if there is none.
 func invalid(request Request, err error) *Error {
-	var re *reasonError
 	reason := "unknown"
-	if errors.As(err, &re) {
+	if re, ok := errors.AsType[*reasonError](err); ok {
 		reason = re.reason
 	}
 	return &Error{Request: request, Kind: KindInvalid, Reason: reason, Err: err}
