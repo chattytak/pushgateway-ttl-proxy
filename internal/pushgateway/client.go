@@ -82,9 +82,13 @@ func (k Kind) String() string {
 
 // Error is an upstream failure. Its message includes upstream details and is
 // meant for logs, not for responses to scrapers.
+//
+// For an invalid response, Reason says what was wrong in words fixed in the
+// code, while Err can quote data from the response, which pushers control.
 type Error struct {
 	Request Request
 	Kind    Kind
+	Reason  string
 	Err     error
 }
 
@@ -201,7 +205,7 @@ func (s Session) get(ctx context.Context, request Request, target, accept string
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, classify(ctx, request, KindUnreachable, err)
+		return nil, classify(ctx, request, KindUnreachable, "", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		// The body is not read: an error answer is examined on Pushgateway,
@@ -217,14 +221,39 @@ func (s Session) get(ctx context.Context, request Request, target, accept string
 	return resp, nil
 }
 
-// classify returns an Error of the given kind, unless the failure was caused
-// by the context's deadline or cancellation.
-func classify(ctx context.Context, request Request, kind Kind, err error) *Error {
+// classify returns an Error of the given kind and reason, unless the failure
+// was caused by the context's deadline or cancellation.
+func classify(ctx context.Context, request Request, kind Kind, reason string, err error) *Error {
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
 		kind = KindTimeout
 	case errors.Is(ctx.Err(), context.Canceled):
 		kind = KindCanceled
 	}
-	return &Error{Request: request, Kind: kind, Err: err}
+	return &Error{Request: request, Kind: kind, Reason: reason, Err: err}
+}
+
+// invalid returns an Error for an invalid response. The reason is taken from
+// the reasonError that err wraps, and is "unknown" if there is none.
+func invalid(request Request, err error) *Error {
+	var re *reasonError
+	reason := "unknown"
+	if errors.As(err, &re) {
+		reason = re.reason
+	}
+	return &Error{Request: request, Kind: KindInvalid, Reason: reason, Err: err}
+}
+
+// reasonError attaches a reason, written in the code, to an error from
+// reading a response.
+type reasonError struct {
+	reason string
+	err    error
+}
+
+func (e *reasonError) Error() string { return e.err.Error() }
+func (e *reasonError) Unwrap() error { return e.err }
+
+func withReason(reason string, err error) error {
+	return &reasonError{reason: reason, err: err}
 }
