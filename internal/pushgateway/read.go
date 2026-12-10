@@ -56,11 +56,11 @@ func (s Session) QueryAPI(ctx context.Context) ([]expiry.Group, error) {
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, classify(ctx, RequestQueryAPI, KindInvalid, err)
+		return nil, classify(ctx, RequestQueryAPI, KindInvalid, "query API response could not be read", err)
 	}
 	groups, err := decodeQueryAPI(body)
 	if err != nil {
-		return nil, &Error{Request: RequestQueryAPI, Kind: KindInvalid, Err: err}
+		return nil, invalid(RequestQueryAPI, err)
 	}
 	return groups, nil
 }
@@ -71,13 +71,13 @@ func decodeQueryAPI(body []byte) ([]expiry.Group, error) {
 		Data   *[]map[string]json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, err
+		return nil, withReason("query API response is not valid JSON", err)
 	}
 	if resp.Status != "success" {
-		return nil, fmt.Errorf("status %q", resp.Status)
+		return nil, withReason("query API status is not success", fmt.Errorf("status %q", resp.Status))
 	}
 	if resp.Data == nil {
-		return nil, errors.New("data is missing")
+		return nil, withReason("query API data is missing", errors.New("data is missing"))
 	}
 
 	groups := make([]expiry.Group, 0, len(*resp.Data))
@@ -95,13 +95,13 @@ func decodeGroup(raw map[string]json.RawMessage) (expiry.Group, error) {
 	var g expiry.Group
 	labels, ok := raw[groupLabelsKey]
 	if !ok {
-		return g, errors.New("labels are missing")
+		return g, withReason("group labels are missing", errors.New("labels are missing"))
 	}
 	if err := json.Unmarshal(labels, &g.Labels); err != nil {
-		return g, fmt.Errorf("labels: %w", err)
+		return g, withReason("group labels are not valid", fmt.Errorf("labels: %w", err))
 	}
 	if g.Labels == nil {
-		return g, errors.New("labels are missing")
+		return g, withReason("group labels are missing", errors.New("labels are missing"))
 	}
 
 	for name, value := range raw {
@@ -125,19 +125,19 @@ func decodeFamily(name string, raw json.RawMessage) (expiry.Family, error) {
 		} `json:"metrics"`
 	}
 	if err := json.Unmarshal(raw, &family); err != nil {
-		return expiry.Family{}, err
+		return expiry.Family{}, withReason("family is not valid", err)
 	}
 	if family.TimeStamp == nil {
-		return expiry.Family{}, errors.New("time_stamp is missing")
+		return expiry.Family{}, withReason("family time_stamp is missing", errors.New("time_stamp is missing"))
 	}
 	if family.Metrics == nil {
-		return expiry.Family{}, errors.New("metrics are missing")
+		return expiry.Family{}, withReason("family metrics are missing", errors.New("metrics are missing"))
 	}
 
 	f := expiry.Family{Name: name, WriteTime: *family.TimeStamp}
 	for i, m := range *family.Metrics {
 		if len(m.Labels) == 0 {
-			return expiry.Family{}, fmt.Errorf("metric %d has no labels", i)
+			return expiry.Family{}, withReason("metric labels are missing", fmt.Errorf("metric %d has no labels", i))
 		}
 		f.Samples = append(f.Samples, m.Labels)
 	}
@@ -164,7 +164,7 @@ func (s Session) Metrics(ctx context.Context) ([]*dto.MetricFamily, error) {
 
 	contentType := resp.Header.Get("Content-Type")
 	if err := checkMetricsContentType(contentType); err != nil {
-		return nil, &Error{Request: RequestMetrics, Kind: KindInvalid, Err: err}
+		return nil, invalid(RequestMetrics, err)
 	}
 
 	// The decoder validates names as UTF-8 only when the format states
@@ -179,7 +179,7 @@ func (s Session) Metrics(ctx context.Context) ([]*dto.MetricFamily, error) {
 			return families, nil
 		}
 		if err != nil {
-			return nil, classify(ctx, RequestMetrics, KindInvalid, err)
+			return nil, classify(ctx, RequestMetrics, KindInvalid, "metrics response could not be read or decoded", err)
 		}
 		families = append(families, f)
 	}
@@ -188,13 +188,13 @@ func (s Session) Metrics(ctx context.Context) ([]*dto.MetricFamily, error) {
 func checkMetricsContentType(contentType string) error {
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
-		return fmt.Errorf("content type %q: %w", contentType, err)
+		return withReason("metrics content type is not valid", fmt.Errorf("content type %q: %w", contentType, err))
 	}
 	if mediaType != expfmt.ProtoType || params["proto"] != expfmt.ProtoProtocol || params["encoding"] != "delimited" {
-		return fmt.Errorf("content type %q is not delimited protobuf", contentType)
+		return withReason("metrics content type is not delimited protobuf", fmt.Errorf("content type %q is not delimited protobuf", contentType))
 	}
 	if escaping, ok := params[model.EscapingKey]; ok && escaping != model.AllowUTF8 {
-		return fmt.Errorf("content type %q has escaped names", contentType)
+		return withReason("metrics names are escaped", fmt.Errorf("content type %q has escaped names", contentType))
 	}
 	return nil
 }

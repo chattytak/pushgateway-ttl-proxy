@@ -243,22 +243,22 @@ func TestQueryAPIRejectsInvalidResponses(t *testing.T) {
 		return `{"status":"success","data":[{"labels":{"job":"a"},"x":` + body + `}]}`
 	}
 	tests := []struct {
-		name, body string
+		name, body, reason string
 	}{
-		{"not JSON", `<html>`},
-		{"error status", `{"status":"error","errorType":"internal","error":"boom"}`},
-		{"no status", `{"data":[]}`},
-		{"no data", `{"status":"success"}`},
-		{"data is not a list", `{"status":"success","data":{}}`},
-		{"group without labels", `{"status":"success","data":[{"last_push_successful":true}]}`},
-		{"group labels null", `{"status":"success","data":[{"labels":null}]}`},
-		{"group labels not strings", `{"status":"success","data":[{"labels":{"job":1}}]}`},
-		{"family without time_stamp", family(`{"metrics":[{"labels":{"job":"a"}}]}`)},
-		{"family with null time_stamp", family(`{"time_stamp":null,"metrics":[{"labels":{"job":"a"}}]}`)},
-		{"family with unparsable time_stamp", family(`{"time_stamp":"yesterday","metrics":[{"labels":{"job":"a"}}]}`)},
-		{"family without metrics", family(`{"time_stamp":"2026-12-06T10:00:00Z"}`)},
-		{"sample without labels", family(`{"time_stamp":"2026-12-06T10:00:00Z","metrics":[{"value":"1"}]}`)},
-		{"sample with empty labels", family(`{"time_stamp":"2026-12-06T10:00:00Z","metrics":[{"labels":{}}]}`)},
+		{"not JSON", `<html>`, "query API response is not valid JSON"},
+		{"error status", `{"status":"error","errorType":"internal","error":"boom"}`, "query API status is not success"},
+		{"no status", `{"data":[]}`, "query API status is not success"},
+		{"no data", `{"status":"success"}`, "query API data is missing"},
+		{"data is not a list", `{"status":"success","data":{}}`, "query API response is not valid JSON"},
+		{"group without labels", `{"status":"success","data":[{"last_push_successful":true}]}`, "group labels are missing"},
+		{"group labels null", `{"status":"success","data":[{"labels":null}]}`, "group labels are missing"},
+		{"group labels not strings", `{"status":"success","data":[{"labels":{"job":1}}]}`, "group labels are not valid"},
+		{"family without time_stamp", family(`{"metrics":[{"labels":{"job":"a"}}]}`), "family time_stamp is missing"},
+		{"family with null time_stamp", family(`{"time_stamp":null,"metrics":[{"labels":{"job":"a"}}]}`), "family time_stamp is missing"},
+		{"family with unparsable time_stamp", family(`{"time_stamp":"yesterday","metrics":[{"labels":{"job":"a"}}]}`), "family is not valid"},
+		{"family without metrics", family(`{"time_stamp":"2026-12-06T10:00:00Z"}`), "family metrics are missing"},
+		{"sample without labels", family(`{"time_stamp":"2026-12-06T10:00:00Z","metrics":[{"value":"1"}]}`), "metric labels are missing"},
+		{"sample with empty labels", family(`{"time_stamp":"2026-12-06T10:00:00Z","metrics":[{"labels":{}}]}`), "metric labels are missing"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -266,9 +266,40 @@ func TestQueryAPIRejectsInvalidResponses(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			})
 			_, err := newClient(t, srv.URL).Session().QueryAPI(context.Background())
-			requireKind(t, err, pushgateway.RequestQueryAPI, pushgateway.KindInvalid)
+			pe := requireKind(t, err, pushgateway.RequestQueryAPI, pushgateway.KindInvalid)
+			if pe.Reason != tt.reason {
+				t.Errorf("got reason %q, want %q", pe.Reason, tt.reason)
+			}
 		})
 	}
+}
+
+// A response cut off while its body is read is invalid, with a reason that
+// says so.
+func TestBodyCutOff(t *testing.T) {
+	cutOff := func(contentType string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte(`{"status":`))
+		}
+	}
+	t.Run("query API", func(t *testing.T) {
+		srv := serve(t, cutOff("application/json"))
+		_, err := newClient(t, srv.URL).Session().QueryAPI(context.Background())
+		pe := requireKind(t, err, pushgateway.RequestQueryAPI, pushgateway.KindInvalid)
+		if want := "query API response could not be read"; pe.Reason != want {
+			t.Errorf("got reason %q, want %q", pe.Reason, want)
+		}
+	})
+	t.Run("metrics", func(t *testing.T) {
+		srv := serve(t, cutOff(protoContentType))
+		_, err := newClient(t, srv.URL).Session().Metrics(context.Background())
+		pe := requireKind(t, err, pushgateway.RequestMetrics, pushgateway.KindInvalid)
+		if want := "metrics response could not be read or decoded"; pe.Reason != want {
+			t.Errorf("got reason %q, want %q", pe.Reason, want)
+		}
+	})
 }
 
 func writeFamilies(t *testing.T, w http.ResponseWriter, families []*dto.MetricFamily) {
@@ -356,24 +387,35 @@ func TestMetricsRejectsInvalidResponses(t *testing.T) {
 		name        string
 		contentType string
 		body        func() []byte
+		reason      string
 	}{
+		{
+			name:        "unparsable content type",
+			contentType: "application/vnd.google.protobuf; proto",
+			body:        func() []byte { return nil },
+			reason:      "metrics content type is not valid",
+		},
 		{
 			name:        "text format",
 			contentType: "text/plain; version=0.0.4; charset=utf-8; escaping=underscores",
 			body:        func() []byte { return []byte("backup_files 42\n") },
+			reason:      "metrics content type is not delimited protobuf",
 		},
 		{
 			name:        "escaped names",
 			contentType: "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited; escaping=underscores",
 			body:        func() []byte { return nil },
+			reason:      "metrics names are escaped",
 		},
 		{
 			name:        "other protobuf encoding",
 			contentType: "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=text",
 			body:        func() []byte { return nil },
+			reason:      "metrics content type is not delimited protobuf",
 		},
 		{
 			name:        "truncated body",
+			reason:      "metrics response could not be read or decoded",
 			contentType: protoContentType,
 			body: func() []byte {
 				var b strings.Builder
@@ -391,7 +433,10 @@ func TestMetricsRejectsInvalidResponses(t *testing.T) {
 				_, _ = w.Write(tt.body())
 			})
 			_, err := newClient(t, srv.URL).Session().Metrics(context.Background())
-			requireKind(t, err, pushgateway.RequestMetrics, pushgateway.KindInvalid)
+			pe := requireKind(t, err, pushgateway.RequestMetrics, pushgateway.KindInvalid)
+			if pe.Reason != tt.reason {
+				t.Errorf("got reason %q, want %q", pe.Reason, tt.reason)
+			}
 		})
 	}
 }
