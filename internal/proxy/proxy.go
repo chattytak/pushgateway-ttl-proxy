@@ -227,14 +227,15 @@ func (p *proxy) logUpstreamError(err error) {
 }
 
 // responseErrorLog receives the errors that the client library's handler
-// reports while it writes a metrics response. What it is handed can quote
-// pushed data, so that is logged only at debug.
+// reports while it writes a metrics response. Such a failure, often the
+// scraper going away, is logged at warn. What the handler hands over can
+// quote pushed data, so that is logged only at debug.
 type responseErrorLog struct {
 	logger *slog.Logger
 }
 
 func (l responseErrorLog) Println(v ...any) {
-	l.logger.Error("failed to write a metrics response")
+	l.logger.Warn("failed to write a metrics response")
 	l.logger.Debug("failed to write a metrics response", "detail", strings.TrimSuffix(fmt.Sprintln(v...), "\n"))
 }
 

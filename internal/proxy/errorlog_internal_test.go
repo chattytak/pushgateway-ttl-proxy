@@ -31,8 +31,8 @@ func TestResponseErrorLog(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("got %d records, want 2:\n%s", len(lines), buf.String())
 	}
-	if !strings.Contains(lines[0], "level=ERROR") || strings.Contains(lines[0], "pushed_name") {
-		t.Errorf("error record %q must not quote what the handler reported", lines[0])
+	if !strings.Contains(lines[0], "level=WARN") || strings.Contains(lines[0], "pushed_name") {
+		t.Errorf("warn record %q must not quote what the handler reported", lines[0])
 	}
 	if !strings.Contains(lines[1], "level=DEBUG") || !strings.Contains(lines[1], "pushed_name") {
 		t.Errorf("debug record %q lacks what the handler reported", lines[1])
