@@ -322,12 +322,23 @@ A later release may serve `GET /api/v1/metrics` with expired families removed, b
 
 ## Observability
 
+Failures are noticed, and their severity and duration judged, through metrics and readiness. Logs are for finding out what happened once a failure has been noticed.
+
+- A failed scrape is reported to the scraper with a status code, 502 or 504, and a short fixed message. Prometheus records it as a failed scrape and sets `up` to 0 for the job.
+- The proxy's own metrics count the upstream requests by request and result, with their durations, and the expired families and metrics. They show which upstream read fails and how often.
+- `/-/ready` follows Pushgateway's readiness, so that Kubernetes and similar systems stop sending requests to the proxy while Pushgateway is not ready.
+- Logs use these levels:
+  - `error`: the proxy itself cannot do its job and the operator must act, such as an invalid configuration, a failure to listen or a failed reload.
+  - `warn`: the proxy keeps running, but one operation failed for a cause outside it that may not recur at the next one, such as a failed read from Pushgateway or a failure to write a scrape response.
+  - `info`: milestones in the proxy's life, such as startup, configuration, shutdown and a successful reload.
+  - `debug`: per-request details, and data that an attacker controls.
+- Why Pushgateway failed is found out on Pushgateway, from its logs and probes. The proxy cannot fix it, and its logs record only the failure as the proxy saw it.
+
 ### Logs
 
 Logging uses `promslog` from `prometheus/common` with the same flags and defaults as Pushgateway: `--log.level` (`debug`, `info`, `warn` or `error`, default `info`) and `--log.format` (`logfmt` or `json`, default `logfmt`).
 
 - At startup, the proxy logs its version and effective configuration, excluding secrets from the HTTP client configuration.
-- Upstream failures are logged at `warn`, since error responses carry only fixed messages. A request canceled because the scraper disconnected is logged at `debug`. Startup and reload failures are logged at `error`.
 - A per-scrape summary, such as the number of expired families and the time taken, is logged only at `debug`. Scrapes arrive every few seconds per Prometheus server, and logging each one at `info` would flood the log.
 
 ### Metrics
