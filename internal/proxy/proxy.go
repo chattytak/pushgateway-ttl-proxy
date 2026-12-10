@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -84,7 +85,7 @@ func New(cfg Config) http.Handler {
 	}
 	p := &proxy{
 		cfg:      cfg,
-		errorLog: slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelError),
+		errorLog: responseErrorLog{logger: cfg.Logger},
 	}
 	p.selfHandler = promhttp.HandlerFor(cfg.Metrics.Gatherer(), promhttp.HandlerOpts{ErrorLog: p.errorLog})
 	paths := Paths(cfg.RoutePrefix, cfg.TelemetryPath)
@@ -199,13 +200,42 @@ func readName(r pushgateway.Request) string {
 	}
 }
 
+// logUpstreamError logs a failed upstream request. Data that pushers control
+// is logged only at debug, as described in the design document's threat
+// model.
 func (p *proxy) logUpstreamError(err error) {
 	var pe *pushgateway.Error
-	if errors.As(err, &pe) && pe.Kind == pushgateway.KindCanceled {
-		p.cfg.Logger.Debug("upstream request canceled", "err", err)
+	if !errors.As(err, &pe) {
+		p.cfg.Logger.Warn("upstream request failed")
+		p.cfg.Logger.Debug("upstream request failed", "err", err)
 		return
 	}
-	p.cfg.Logger.Warn("upstream request failed", "err", err)
+	switch pe.Kind {
+	case pushgateway.KindCanceled:
+		p.cfg.Logger.Debug("upstream request canceled", "err", err)
+	case pushgateway.KindInvalid:
+		// The error can quote data from the response.
+		p.cfg.Logger.Warn("upstream request failed",
+			"request", string(pe.Request), "kind", pe.Kind.String(), "reason", pe.Reason)
+		p.cfg.Logger.Debug("upstream request failed",
+			"request", string(pe.Request), "kind", pe.Kind.String(), "reason", pe.Reason, "err", err)
+	default:
+		// Connection errors, timeouts and status lines quote no data from
+		// the response.
+		p.cfg.Logger.Warn("upstream request failed", "err", err)
+	}
+}
+
+// responseErrorLog receives the errors that the client library's handler
+// reports while it writes a metrics response. What it is handed can quote
+// pushed data, so that is logged only at debug.
+type responseErrorLog struct {
+	logger *slog.Logger
+}
+
+func (l responseErrorLog) Println(v ...any) {
+	l.logger.Error("failed to write a metrics response")
+	l.logger.Debug("failed to write a metrics response", "detail", strings.TrimSuffix(fmt.Sprintln(v...), "\n"))
 }
 
 func (p *proxy) observe(request pushgateway.Request, start time.Time, err error) {

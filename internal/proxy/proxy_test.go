@@ -149,6 +149,11 @@ func newSetup(t *testing.T, routePrefix string, timeout time.Duration, samples .
 
 func newSetupWithURL(t *testing.T, url, routePrefix string, timeout time.Duration, fake *fakePushgateway) *setup {
 	t.Helper()
+	return newSetupWithLogger(t, url, routePrefix, timeout, fake, slog.New(slog.DiscardHandler))
+}
+
+func newSetupWithLogger(t *testing.T, url, routePrefix string, timeout time.Duration, fake *fakePushgateway, logger *slog.Logger) *setup {
+	t.Helper()
 	client, err := pushgateway.New(url, "", "/metrics", &http.Client{})
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +166,7 @@ func newSetupWithURL(t *testing.T, url, routePrefix string, timeout time.Duratio
 		Upstream:      client,
 		Timeout:       timeout,
 		Metrics:       m,
-		Logger:        slog.New(slog.DiscardHandler),
+		Logger:        logger,
 		Now:           func() time.Time { return receipt },
 	})
 	return &setup{upstream: fake, handler: h, metrics: m}
@@ -422,5 +427,89 @@ func TestPaths(t *testing.T) {
 	want := []string{"/pgp/custom", "/pgp/-/healthy", "/pgp/-/ready", "/pgp/proxy/metrics"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// logRecord is one record written by the JSON handler.
+type logRecord map[string]any
+
+func captureLogs(t *testing.T) (*slog.Logger, func() []logRecord) {
+	t.Helper()
+	var buf strings.Builder
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return logger, func() []logRecord {
+		var records []logRecord
+		for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+			var r logRecord
+			if err := json.Unmarshal([]byte(line), &r); err != nil {
+				t.Fatalf("log line %q: %v", line, err)
+			}
+			records = append(records, r)
+		}
+		return records
+	}
+}
+
+// Data that pushers control reaches the log only at debug.
+func TestUpstreamFailureLogs(t *testing.T) {
+	const pushed = "pushed_name_from_an_attacker"
+	tests := []struct {
+		name     string
+		queryAPI http.HandlerFunc
+		// wantWarn is part of the warn record. wantDebug is part of a debug
+		// record, or empty if none is expected.
+		wantWarn, wantDebug string
+	}{
+		{
+			name: "invalid response",
+			queryAPI: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"success","data":[{"labels":{"job":"a"},"` + pushed + `":{"metrics":[{"labels":{"job":"a"}}]}}]}`))
+			},
+			wantWarn:  "family time_stamp is missing",
+			wantDebug: pushed,
+		},
+		{
+			name: "non-200 answer",
+			queryAPI: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, pushed, http.StatusInternalServerError)
+			},
+			wantWarn: "500 Internal Server Error",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakePushgateway{queryAPI: tt.queryAPI}
+			fake.readyStatus.Store(http.StatusOK)
+			srv := httptest.NewServer(fake)
+			t.Cleanup(srv.Close)
+			logger, records := captureLogs(t)
+			s := newSetupWithLogger(t, srv.URL, "", time.Second, fake, logger)
+
+			_ = body(t, s.do(http.MethodGet, "/metrics", nil))
+
+			var warn, debug string
+			for _, r := range records() {
+				line, _ := json.Marshal(r)
+				switch r["level"] {
+				case "WARN":
+					warn += string(line)
+				case "DEBUG":
+					debug += string(line)
+				default:
+					if strings.Contains(string(line), pushed) {
+						t.Errorf("record above debug quotes pushed data: %s", line)
+					}
+				}
+			}
+			if !strings.Contains(warn, tt.wantWarn) {
+				t.Errorf("warn records %s lack %q", warn, tt.wantWarn)
+			}
+			if strings.Contains(warn, pushed) {
+				t.Errorf("warn records quote pushed data: %s", warn)
+			}
+			if tt.wantDebug != "" && !strings.Contains(debug, tt.wantDebug) {
+				t.Errorf("debug records %s lack %q", debug, tt.wantDebug)
+			}
+		})
 	}
 }
