@@ -412,19 +412,20 @@ func TestReady(t *testing.T) {
 	requireKind(t, err, pushgateway.RequestReady, pushgateway.KindStatus)
 }
 
-func TestStatusErrorKeepsBodyForTheLog(t *testing.T) {
+// An error answer can quote pushed data, so its body is not read.
+func TestStatusErrorOmitsBody(t *testing.T) {
 	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("collected metric was collected before with the same name and label values" + strings.Repeat("x", 4096)))
+		_, _ = w.Write([]byte(`collected metric "pushed_name" was collected before with the same name and label values`))
 	})
 	_, err := newClient(t, srv.URL).Session().Metrics(context.Background())
 	pe := requireKind(t, err, pushgateway.RequestMetrics, pushgateway.KindStatus)
 	msg := pe.Error()
-	if !strings.Contains(msg, "500") || !strings.Contains(msg, "collected before") {
-		t.Errorf("error %q lacks the status or body", msg)
+	if !strings.Contains(msg, "500 Internal Server Error") {
+		t.Errorf("error %q lacks the status", msg)
 	}
-	if len(msg) > 1024 {
-		t.Errorf("error is %d bytes long, want the body truncated", len(msg))
+	if strings.Contains(msg, "pushed_name") {
+		t.Errorf("error %q quotes the response body", msg)
 	}
 }
 

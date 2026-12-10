@@ -94,10 +94,6 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Err }
 
-// maxErrorBody bounds how much of a non-200 response body is kept for the
-// log.
-const maxErrorBody = 512
-
 // Client reads from one Pushgateway.
 type Client struct {
 	queryAPIURL string
@@ -208,13 +204,14 @@ func (s Session) get(ctx context.Context, request Request, target, accept string
 		return nil, classify(ctx, request, KindUnreachable, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		// The body is not read: an error answer is examined on Pushgateway,
+		// and it can quote pushed data.
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 		return nil, &Error{
 			Request: request,
 			Kind:    KindStatus,
-			Err:     fmt.Errorf("status %s, body %q", resp.Status, body),
+			Err:     fmt.Errorf("status %s", resp.Status),
 		}
 	}
 	return resp, nil
