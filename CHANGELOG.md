@@ -6,7 +6,10 @@ Patch releases that only update dependencies or Go are published automatically a
 
 ## Unreleased
 
+## 0.1.2 - 2026-12-12
+
 - golang.org/x/net is updated to v0.64.0, which fixes [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051): a long, invalid hostname could make the HTTP client for Pushgateway consume excessive CPU.
+- Tested against Pushgateway v1.11.5.
 
 ## 0.1.1 - 2026-12-11
 
