@@ -51,6 +51,13 @@ jobs:
       baseline: ${{ steps.decide.outputs.baseline }}
       notes: ${{ steps.decide.outputs.notes }}
       overdue: ${{ steps.decide.outputs.overdue }}
+      stalled: ${{ steps.decide.outputs.stalled }}
+    # Reads open Dependabot pull requests and their checks.
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +90,22 @@ jobs:
           OVERDUE: ${{ needs.decide.outputs.overdue }}
         run: |
           echo "::error::${OVERDUE} fix(es) available for more than seven days are not released. See the decide job's summary."
+          exit 1
+
+  # Fails, and so notifies the maintainer, when dependency updates do not
+  # arrive on their own. The decide job's summary lists them. See "Stalled
+  # dependency updates" in docs/design.md.
+  stalled:
+    name: stalled
+    needs: decide
+    if: needs.decide.outputs.stalled != '' && needs.decide.outputs.stalled != '0'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report stalled dependency updates
+        env:
+          STALLED: ${{ needs.decide.outputs.stalled }}
+        run: |
+          echo "::error::${STALLED} dependency update(s) have stalled. See the decide job's summary."
           exit 1
 
   # The commit to release has not necessarily been tested as it is, because
