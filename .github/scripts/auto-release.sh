@@ -5,8 +5,10 @@
 # Runs in a full clone with main checked out, with Go, govulncheck, gh and jq
 # on the PATH and GH_TOKEN set. When a release is due, it writes tag, ref,
 # baseline and notes to $GITHUB_OUTPUT, unless DRY_RUN is true. Once it has
-# looked at the last release, it also writes overdue, the number of overdue
-# fixes described under "Overdue fixes" in docs/design.md, even in a dry run.
+# looked at the last release, it also writes overdue and stalled, the
+# numbers of overdue fixes and stalled dependency updates described under
+# "Overdue fixes" and "Stalled dependency updates" in docs/design.md, even
+# in a dry run.
 # Either way it explains the decision in the step summary.
 
 set -euo pipefail
@@ -36,7 +38,8 @@ say() {
   printf '%s\n' "$*" >> "$summary"
 }
 
-# A fix is overdue once it has been available for longer than this.
+# A fix is overdue, and an update has stalled, once it has been available
+# for longer than this.
 overdue_after=$((7 * 24 * 60 * 60))
 
 # Writes govulncheck's JSON output for the binary $1 to $2.
@@ -149,6 +152,36 @@ if [ "${#unfixable[@]}" -gt 0 ]; then
   say "Vulnerabilities in ${latest} without a fix:"
   say ""
   for line in "${unfixable[@]}"; do
+    say "- ${line}"
+  done
+  say ""
+fi
+
+# Dependency updates that should have arrived by now: newer versions of the
+# modules in go.mod, which Dependabot updates, and open Dependabot pull
+# requests with a failed check.
+stalled=()
+mapfile -t required < <(go mod edit -json | jq -r '.Require[]?.Path')
+if [ "${#required[@]}" -gt 0 ]; then
+  while IFS=$'\t' read -r module version newer since; do
+    if [ $((now - $(date -u -d "$since" +%s))) -gt "$overdue_after" ]; then
+      stalled+=("${module} ${version} has ${newer}, published ${since}")
+    fi
+  done < <(GOFLAGS=-mod=readonly go list -m -u -json "${required[@]}" |
+    jq -r 'select(.Update) | [.Path, .Version, .Update.Version, .Update.Time] | @tsv')
+fi
+while IFS=$'\t' read -r number title; do
+  stalled+=("#${number} ${title} has a failed check")
+done < <(gh pr list --author app/dependabot --state open --limit 100 \
+  --json number,title,statusCheckRollup \
+  --jq '.[] | select(any(.statusCheckRollup[];
+      (.conclusion // "" | IN("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")) or
+      (.state // "" | IN("FAILURE", "ERROR")))) | [.number, .title] | @tsv')
+echo "stalled=${#stalled[@]}" >> "$output"
+if [ "${#stalled[@]}" -gt 0 ]; then
+  say "Stalled dependency updates:"
+  say ""
+  for line in "${stalled[@]}"; do
     say "- ${line}"
   done
   say ""
