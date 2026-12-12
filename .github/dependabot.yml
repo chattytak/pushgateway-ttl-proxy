@@ -2,36 +2,50 @@ version: 2
 updates:
   - package-ecosystem: "gomod"
     directory: "/"
+    # Include modules marked // indirect, such as golang.org/x/net.
+    allow:
+      - dependency-type: "all"
+    # Every day. The daily interval skips weekends.
     schedule:
-      interval: "monthly"
-    # Wait a week after a release before proposing it. Security updates do
-    # not wait.
+      interval: "cron"
+      cronjob: "17 1 * * *"
+    # Wait three days after a release before proposing it. Security updates
+    # do not wait.
     cooldown:
-      default-days: 7
+      default-days: 3
     groups:
       gomod:
         patterns:
           - "*"
   - package-ecosystem: "github-actions"
     directory: "/"
+    # Every day. The daily interval skips weekends.
     schedule:
-      interval: "monthly"
-    # Wait a week after a release before proposing it. Security updates do
-    # not wait.
+      interval: "cron"
+      cronjob: "17 1 * * *"
+    # Wait three days after a release before proposing it. Security updates
+    # do not wait.
     cooldown:
-      default-days: 7
+      default-days: 3
     groups:
       github-actions:
         patterns:
           - "*"
+        # A major update gets a pull request of its own, so that it does not
+        # keep the others from being merged automatically.
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "docker"
     directory: "/"
+    # Every day. The daily interval skips weekends.
     schedule:
-      interval: "monthly"
-    # Wait a week after a release before proposing it. Security updates do
-    # not wait.
+      interval: "cron"
+      cronjob: "17 1 * * *"
+    # Wait three days after a release before proposing it. Security updates
+    # do not wait.
     cooldown:
-      default-days: 7
+      default-days: 3
     groups:
       docker:
         patterns:
