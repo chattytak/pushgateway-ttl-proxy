@@ -4,9 +4,10 @@
 #
 # Runs in a full clone with main checked out, with Go, govulncheck, gh and jq
 # on the PATH and GH_TOKEN set. When a release is due, it writes tag, ref,
-# baseline and notes to $GITHUB_OUTPUT, unless DRY_RUN is true. Otherwise it
-# writes nothing there. Either way it explains the decision in the step
-# summary.
+# baseline and notes to $GITHUB_OUTPUT, unless DRY_RUN is true. Once it has
+# looked at the last release, it also writes overdue, the number of overdue
+# fixes described under "Overdue fixes" in docs/design.md, even in a dry run.
+# Either way it explains the decision in the step summary.
 
 set -euo pipefail
 
@@ -26,11 +27,26 @@ say() {
   printf '%s\n' "$*" >> "$summary"
 }
 
-# Vulnerabilities that govulncheck finds in code the binary actually calls.
-affected() {
-  govulncheck -mode=binary -format json "$1" |
-    jq -r 'select(.finding) | .finding | select(.trace[0].function != null) | .osv' |
+# A fix is overdue once it has been available for longer than this.
+overdue_after=$((7 * 24 * 60 * 60))
+
+# Writes govulncheck's JSON output for the binary $1 to $2.
+scan() {
+  govulncheck -mode=binary -format json "$1" > "$2"
+}
+
+# Vulnerabilities in code that the binary actually calls, from scan's output,
+# one per line as id, module and fixed version, separated by tabs. The fixed
+# version is empty when there is no fix.
+called() {
+  jq -r 'select(.finding) | .finding | select(.trace[0].function != null) |
+    [.osv, .trace[0].module, (.fixed_version // "")] | @tsv' "$1" |
     sort -u
+}
+
+# The ids of the vulnerabilities that called lists.
+affected() {
+  called "$1" | cut -f 1 | sort -u
 }
 
 latest="$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n 1)"
@@ -59,7 +75,8 @@ fi
 # Vulnerabilities in the binary that was released.
 gh release download "$latest" --pattern '*_linux_amd64.tar.gz' --dir "$work/released"
 tar -xzf "$work"/released/*_linux_amd64.tar.gz -C "$work/released" pushgateway-ttl-proxy
-affected "$work/released/pushgateway-ttl-proxy" > "$work/released.txt"
+scan "$work/released/pushgateway-ttl-proxy" "$work/released.json"
+affected "$work/released.json" > "$work/released.txt"
 
 # Changes on main since the release that only Dependabot made and that
 # change what is distributed are released from main. Anything else is
@@ -76,9 +93,56 @@ fi
 # Vulnerabilities in the same code built with this Go release.
 git worktree add --quiet --detach "$work/src" "$ref"
 (cd "$work/src" && CGO_ENABLED=0 go build -trimpath -o "$work/candidate" .)
-affected "$work/candidate" > "$work/candidate.txt"
+scan "$work/candidate" "$work/candidate.json"
+affected "$work/candidate.json" > "$work/candidate.txt"
 fixed="$(comm -23 "$work/released.txt" "$work/candidate.txt")"
 goversion="$(go env GOVERSION)"
+
+# Fixes for vulnerabilities in the last release that have been available for
+# too long without being released. A release that is due removes the ones in
+# $fixed, which are therefore not overdue.
+now="$(date -u +%s)"
+overdue=()
+unfixable=()
+while IFS=$'\t' read -r id module version; do
+  if grep -qxF "$id" <<< "$fixed"; then
+    continue
+  fi
+  if [ -z "$version" ]; then
+    unfixable+=("${id} in ${module}")
+    continue
+  fi
+  case "$module" in
+    stdlib | toolchain)
+      # When the entry was published, which can be later than the fix.
+      since="$(jq -rn --arg id "$id" 'first(inputs | select(.osv) | .osv | select(.id == $id) | .published)' "$work/released.json")"
+      ;;
+    *)
+      # When the fixed version was published, as the module proxy records it.
+      since="$(go list -m -json "${module}@${version}" | jq -r .Time)"
+      ;;
+  esac
+  if [ $((now - $(date -u -d "$since" +%s))) -gt "$overdue_after" ]; then
+    overdue+=("[${id}](https://pkg.go.dev/vuln/${id}) in ${module}, fixed in ${version} since ${since}")
+  fi
+done < <(called "$work/released.json")
+echo "overdue=${#overdue[@]}" >> "$output"
+if [ "${#overdue[@]}" -gt 0 ]; then
+  say "Overdue fixes in ${latest}, available for more than seven days:"
+  say ""
+  for line in "${overdue[@]}"; do
+    say "- ${line}"
+  done
+  say ""
+fi
+if [ "${#unfixable[@]}" -gt 0 ]; then
+  say "Vulnerabilities in ${latest} without a fix:"
+  say ""
+  for line in "${unfixable[@]}"; do
+    say "- ${line}"
+  done
+  say ""
+fi
 
 if [ "$dependencies" = false ] && [ -z "$fixed" ]; then
   if [ -n "$authors" ] && [ "$authors" != "$dependabot" ]; then

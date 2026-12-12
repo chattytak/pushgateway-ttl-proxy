@@ -37,7 +37,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for workflow in auto-release.yml govulncheck.yml integration-latest.yml; do
+          for workflow in auto-release.yml integration-latest.yml; do
             gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/enable"
           done
 
@@ -50,6 +50,7 @@ jobs:
       ref: ${{ steps.decide.outputs.ref }}
       baseline: ${{ steps.decide.outputs.baseline }}
       notes: ${{ steps.decide.outputs.notes }}
+      overdue: ${{ steps.decide.outputs.overdue }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +68,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry-run || false }}
+
+  # Fails, and so notifies the maintainer, when fixes have not arrived on
+  # their own. The decide job's summary lists them. See "Overdue fixes" in
+  # docs/design.md.
+  overdue:
+    name: overdue
+    needs: decide
+    if: needs.decide.outputs.overdue != '' && needs.decide.outputs.overdue != '0'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report overdue fixes
+        env:
+          OVERDUE: ${{ needs.decide.outputs.overdue }}
+        run: |
+          echo "::error::${OVERDUE} fix(es) available for more than seven days are not released. See the decide job's summary."
+          exit 1
 
   # The commit to release has not necessarily been tested as it is, because
   # main does not require pull requests to be up to date before merging.
