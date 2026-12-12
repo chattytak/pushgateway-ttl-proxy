@@ -644,20 +644,20 @@ CI runs on GitHub Actions and follows what Pushgateway's own workflows check, wi
 |---|---|---|---|
 | test | `go vet`, `go test -race ./...` for unit tests, and no diff from `go mod tidy` | Pull requests and pushes | Yes |
 | lint | golangci-lint with Pushgateway's configuration: `modernize`, `revive` and `staticcheck`, formatted with `gofumpt` and `goimports` | Pull requests and pushes | Yes |
-| govulncheck | Known vulnerabilities in dependencies and the standard library | Pull requests, pushes and daily | Yes |
+| govulncheck | Known vulnerabilities in dependencies and the standard library | Pull requests and pushes | Yes |
 | integration | Integration tests against the reference Pushgateway image | Pull requests and pushes | Yes |
 | integration-latest | The same tests against the latest Pushgateway image | Daily | No. A failure notifies the maintainer |
 | performance | The [performance check](#performance-check) against the reference Pushgateway image | Pull requests and pushes | Yes |
 | release-snapshot | GoReleaser in snapshot mode: builds the archives, SBOMs and images as a release would, without publishing, and runs the image's `--version` | Pull requests and pushes | Yes |
-| auto-release | Decides whether an [automatic patch release](#automatic-patch-releases) is due and, if so, runs the jobs above except govulncheck on the commit to release, then tags and releases it | Daily | No. A failure notifies the maintainer |
+| auto-release | Decides whether an [automatic patch release](#automatic-patch-releases) is due and, if so, runs the jobs above except govulncheck on the commit to release, then tags and releases it. Fails when a [fix is overdue](#overdue-fixes) | Daily | No. A failure notifies the maintainer |
 
 - Tests run on the latest stable Go release only.
 - There is no coverage threshold.
 - Actions are pinned to commit SHAs, as in Pushgateway. Workflows default to `contents: read` and hold no secrets.
 
-The daily govulncheck and the scheduled integration-latest job are what make the project low-maintenance: they reveal vulnerable dependencies and upstream drift without any code change.
+The daily auto-release and integration-latest jobs are what make the project low-maintenance: the first releases fixes in dependencies and in Go and reports only fixes that do not arrive on their own, and the second reveals upstream drift, without any code change.
 
-GitHub disables scheduled workflows in a public repository after 60 days without repository activity. GitHub's documentation does not define repository activity. Monthly dependency updates are merged into `main` by GitHub Actions on behalf of Dependabot, and whether those count is unknown. The daily `auto-release` workflow therefore re-enables the scheduled workflows through the API in a separate `keepalive` job, the only job with `actions: write`. The call needs only `GITHUB_TOKEN`. That re-enabling restarts the 60 days is a common assumption, not something GitHub's documentation states. If the schedules stop anyway, the maintainer re-enables them. Users have reported a warning email a week before scheduled workflows are disabled, but the documentation does not promise one. Notifications for scheduled runs go to the user who created the workflow or last changed its cron schedule, who needs Actions notifications enabled.
+GitHub disables scheduled workflows in a public repository after 60 days without repository activity. GitHub's documentation does not define repository activity. Dependency updates are merged into `main` by GitHub Actions on behalf of Dependabot, and whether those count is unknown. The daily `auto-release` workflow therefore re-enables the scheduled workflows through the API in a separate `keepalive` job, the only job with `actions: write`. The call needs only `GITHUB_TOKEN`. That re-enabling restarts the 60 days is a common assumption, not something GitHub's documentation states. If the schedules stop anyway, the maintainer re-enables them. Users have reported a warning email a week before scheduled workflows are disabled, but the documentation does not promise one. Notifications for scheduled runs go to the user who created the workflow or last changed its cron schedule, who needs Actions notifications enabled.
 
 ### Pull request workflow
 
@@ -708,7 +708,7 @@ Version numbers do not track Pushgateway, because the proxy needs its own fix re
 Fixes in dependencies and in Go reach users only through a release, and the project is meant to need little maintenance. A daily workflow therefore publishes a patch release without a human in two cases:
 
 - **Dependency updates.** Every commit on `main` since the last release is authored by Dependabot, and at least one of them changes what is distributed: `go.mod`, `go.sum` or the `Dockerfile`. Updates to GitHub Actions alone do not trigger a release. The release is made from `main`.
-- **Go fixes.** govulncheck, in binary mode, finds vulnerabilities in code that the last release's amd64 binary calls, and some of them are gone when the same commit is built with the latest Go. The release is made from the last release's commit, so changes by humans that are waiting on `main` are not released with it. Vulnerable dependencies are left to Dependabot's security updates and the first case.
+- **Go fixes.** govulncheck, in binary mode, finds vulnerabilities in code that the last release's amd64 binary calls, and some of them are gone when the same commit is built with the latest Go. The release is made from the last release's commit, so changes by humans that are waiting on `main` are not released with it. Vulnerable dependencies are left to [Dependabot](#dependency-updates) and the first case.
 
 A commit by anyone other than Dependabot, the maintainer included, stops the first case, and such changes are released by a human with an entry in `CHANGELOG.md`. Nothing is released automatically while the newest tag is a pre-release, or before the first release.
 
@@ -724,6 +724,12 @@ How it works:
 - The workflow pushes an annotated tag for the next patch version with `GITHUB_TOKEN`. A tag pushed that way does not start the release workflow, so the same run calls the release workflow with the tag and its own release notes.
 - `main` accepts changes only through pull requests, so an automatic release cannot add a section to `CHANGELOG.md`. Its release notes list the commits it contains, the Go version and the vulnerabilities it fixes, and only the release page records it. The next human release's section covers the changes since the last human release.
 - The release workflow called this way runs with the context of the calling run on `main`, so the source ref recorded in the attestations of an automatic release is `refs/heads/main`, not the tag. `gh attestation verify` with `-R` checks the repository and not the ref, so it accepts both kinds of release.
+
+### Overdue fixes
+
+The project is left unattended, so the maintainer is notified only when a fix does not arrive on its own. Fixes are expected to reach a release within about five days: Dependabot waits three days after a release, runs once a day, and the auto-release workflow runs once a day, and GitHub has started scheduled runs more than half a day late. A vulnerability that govulncheck reports in code that the last release's binary calls is overdue when it has a fixed version, no release is due that removes it, and its fix has been available for more than seven days. For a module, the fix has been available since the fixed version was published, as the Go module proxy records it. For Go itself, the run counts from the publication of the vulnerability's entry in the Go vulnerability database, which may be later than the fixing Go release.
+
+The auto-release workflow then fails, which notifies the maintainer, and its job summary names the vulnerabilities and their fixed versions. Typical causes are a fix that needs a major update, an update whose integration tests fail, or human changes waiting on `main`. Vulnerabilities without a fixed version are listed in the summary but do not fail the run, because no update can remove them. A vulnerability waiting for its fix is otherwise not reported, so the scheduled runs do not fail every day while an update is on its way. govulncheck still runs on pull requests and pushes, where a finding blocks the change.
 
 ### License notices in artifacts
 
@@ -789,10 +795,12 @@ The README serves users and links to this document for reasons. In order:
 
 ### Dependency updates
 
-- Dependabot opens one grouped pull request per ecosystem each month for Go modules, GitHub Actions and the distroless base image, as Pushgateway does for its modules and actions.
+- Dependabot opens one grouped pull request per ecosystem for Go modules, GitHub Actions and the distroless base image, as Pushgateway does for its modules and actions. It checks every day, with a `cron` schedule, because the `daily` interval skips weekends. Pushgateway checks monthly and merges by hand. This project merges and releases updates without a human, and a monthly check would leave a fixed dependency unreleased for up to a month.
+- Go modules include indirect dependencies, with `dependency-type: "all"`. By default Dependabot's version updates skip modules marked `// indirect` in `go.mod`, and this project uses `golang.org/x/net`, `golang.org/x/crypto` and other `golang.org/x` modules only indirectly.
+- The GitHub Actions group holds minor and patch updates only. A major update of an action gets a pull request of its own, so it does not keep the other updates in the group from being merged automatically.
 - The reference Pushgateway image of the integration tests is recorded in Go code, which Dependabot does not update. Changing the reference is a deliberate choice, and the daily integration-latest job already watches the latest release.
-- Dependabot waits seven days after a release before proposing it, using its `cooldown` option, so that a broken or malicious release is likely to be withdrawn first. Security updates do not wait.
-- Dependabot security updates are enabled, so vulnerable dependencies get pull requests without waiting for the monthly run. Once merged, they are released by the [automatic patch releases](#automatic-patch-releases).
+- Dependabot waits three days after a release before proposing it, using its `cooldown` option, so that a broken or malicious release is likely to be retracted first. Security updates do not wait. Three days is Dependabot's default and the value of Renovate's presets for npm, crates.io and PyPI. Some compromised releases are caught within hours: the malicious versions of `chalk` and `debug` on npm in September 2025 were reported within half an hour and removed within seven hours. Others are not: the backdoor in xz went unnoticed for weeks, beyond any reasonable cooldown. The Go module proxy never deletes a version, so a bad release is withdrawn by retracting it, and Dependabot does not propose retracted versions.
+- Dependabot security updates are enabled, so vulnerable dependencies get pull requests without waiting for the cooldown. Once merged, they are released by the [automatic patch releases](#automatic-patch-releases). They rely on advisories reviewed by GitHub. In a sample of the Go vulnerability database from September to December 2026, GitHub had reviewed most entries for other modules before they reached the Go database, but none of the ten entries for `golang.org/x` modules. Fixes in those modules therefore arrive through the daily version updates.
 - A workflow enables auto-merge on Dependabot pull requests except major updates, which `dependabot/fetch-metadata` identifies. GitHub merges them by rebasing once every required job passes, including the integration tests, which fail only on data differences. Auto-merge must be allowed in the repository settings. Major updates wait for a human.
 - The DCO app does not require a sign-off on commits authored by bots, so Dependabot's commits pass the DCO check.
 
