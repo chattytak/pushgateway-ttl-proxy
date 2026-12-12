@@ -649,7 +649,7 @@ CI runs on GitHub Actions and follows what Pushgateway's own workflows check, wi
 | integration-latest | The same tests against the latest Pushgateway image | Daily | No. A failure notifies the maintainer |
 | performance | The [performance check](#performance-check) against the reference Pushgateway image | Pull requests and pushes | Yes |
 | release-snapshot | GoReleaser in snapshot mode: builds the archives, SBOMs and images as a release would, without publishing, and runs the image's `--version` | Pull requests and pushes | Yes |
-| auto-release | Decides whether an [automatic patch release](#automatic-patch-releases) is due and, if so, runs the jobs above except govulncheck on the commit to release, then tags and releases it. Fails when a [fix is overdue](#overdue-fixes) | Daily | No. A failure notifies the maintainer |
+| auto-release | Decides whether an [automatic patch release](#automatic-patch-releases) is due and, if so, runs the jobs above except govulncheck on the commit to release, then tags and releases it. Fails when a [fix is overdue](#overdue-fixes) or [dependency updates stall](#stalled-dependency-updates) | Daily | No. A failure notifies the maintainer |
 
 - Tests run on the latest stable Go release only.
 - There is no coverage threshold.
@@ -732,6 +732,15 @@ How it works:
 The project is left unattended, so the maintainer is notified only when a fix does not arrive on its own. Fixes are expected to reach a release within about five days: Dependabot waits three days after a release, runs once a day, and the auto-release workflow runs once a day, and GitHub has started scheduled runs more than half a day late. A vulnerability that govulncheck reports in code that the last release's binary calls is overdue when it has a fixed version, no release is due that removes it, and its fix has been available for more than seven days. For a module, the fix has been available since the fixed version was published, as the Go module proxy records it. For Go itself, the run counts from the publication of the vulnerability's entry in the Go vulnerability database, which may be later than the fixing Go release.
 
 The auto-release workflow then fails, which notifies the maintainer, and its job summary names the vulnerabilities and their fixed versions. Typical causes are a fix that needs a major update, an update whose integration tests fail, or human changes waiting on `main`. Vulnerabilities without a fixed version are listed in the summary but do not fail the run, because no update can remove them. A vulnerability waiting for its fix is otherwise not reported, so the scheduled runs do not fail every day while an update is on its way. govulncheck still runs on pull requests and pushes, where a finding blocks the change.
+
+### Stalled dependency updates
+
+Dependency updates can also stop without a vulnerability that would reveal it: Dependabot may not run, an update may not resolve, or its pull request may fail a check. The auto-release workflow therefore also fails, naming the reasons in its job summary, when:
+
+- A module required in `go.mod`, directly or indirectly, has a newer version than `main` uses, and that version was published more than seven days ago, as `go list -m -u` reports it. Only the modules in `go.mod` are checked, because Dependabot updates only those, while `go list -m all` also lists other modules in the module graph.
+- An open pull request by Dependabot has a failed check. Its age says nothing, because Dependabot opens a new pull request for a group and closes the old one whenever the versions in it change. This check also covers GitHub Actions and the base image, which the first one does not.
+
+A major update of an action that waits for a human is not reported, because it is not urgent. An update that is not yet seven days old is not reported either, so that the run does not fail while the update is on its way.
 
 ### License notices in artifacts
 
