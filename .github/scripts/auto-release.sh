@@ -13,6 +13,15 @@ set -euo pipefail
 
 dependabot='49699333+dependabot[bot]@users.noreply.github.com'
 distributed=(go.mod go.sum Dockerfile)
+# Paths that are known not to be released. Every other path is.
+unreleased=(
+  ':(exclude)docs/'
+  ':(exclude).github/'
+  ':(exclude)integration/'
+  ':(exclude,glob)**/*_test.go'
+  ':(exclude)CONTRIBUTING.md'
+  ':(exclude)SECURITY.md'
+)
 output="${GITHUB_OUTPUT:-/dev/null}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
@@ -78,10 +87,11 @@ tar -xzf "$work"/released/*_linux_amd64.tar.gz -C "$work/released" pushgateway-t
 scan "$work/released/pushgateway-ttl-proxy" "$work/released.json"
 affected "$work/released.json" > "$work/released.txt"
 
-# Changes on main since the release that only Dependabot made and that
-# change what is distributed are released from main. Anything else is
-# released only by a human, so a rebuild starts from the released commit.
-authors="$(git log --format=%ae "${latest}..HEAD" | sort -u)"
+# Changes on main since the release are released from main when Dependabot
+# made all the changes to what is released, and some of them change what is
+# distributed. Human changes to what is released are released only by a
+# human, so a rebuild starts from the released commit then.
+authors="$(git log --format=%ae "${latest}..HEAD" -- . "${unreleased[@]}" | sort -u)"
 dependencies=false
 if [ "$authors" = "$dependabot" ] && ! git diff --quiet "$latest" HEAD -- "${distributed[@]}"; then
   dependencies=true
@@ -146,7 +156,7 @@ fi
 
 if [ "$dependencies" = false ] && [ -z "$fixed" ]; then
   if [ -n "$authors" ] && [ "$authors" != "$dependabot" ]; then
-    say "No automatic release: main has changes since ${latest} by authors other than Dependabot, and rebuilding ${latest} with ${goversion} fixes no vulnerability."
+    say "No automatic release: main has changes to what is released since ${latest} by authors other than Dependabot, and rebuilding ${latest} with ${goversion} fixes no vulnerability."
   else
     say "No automatic release: no dependency update since ${latest} changes what is distributed, and rebuilding ${latest} with ${goversion} fixes no vulnerability."
   fi
@@ -161,7 +171,8 @@ notes="$work/notes.md"
   if [ "$dependencies" = true ]; then
     echo "Dependency updates:"
     echo
-    git log --reverse --format='- %s' "${latest}..HEAD"
+    git log --reverse --format='%ae%x09- %s' "${latest}..HEAD" |
+      awk -F '\t' -v author="$dependabot" '$1 == author { print $2 }'
     echo
   fi
   echo "Built with Go ${goversion#go}."
