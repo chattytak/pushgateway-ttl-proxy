@@ -1,7 +1,7 @@
 # Derived from Pushgateway's .golangci.yml at v1.11.5
 # (https://github.com/prometheus/pushgateway/blob/v1.11.5/.golangci.yml).
-# Changed: goimports local-prefixes point to this module, and the integration
-# build tag is linted.
+# Changed: goimports local-prefixes point to this module, the integration
+# build tag is linted, and gosec is enabled outside test files.
 version: "2"
 run:
   build-tags:
@@ -9,9 +9,16 @@ run:
 linters:
   default: none
   enable:
+    - gosec
     - modernize
     - revive
     - staticcheck
+  exclusions:
+    rules:
+      # Test files are not shipped.
+      - path: _test\.go
+        linters:
+          - gosec
 formatters:
   enable:
     - gofumpt
