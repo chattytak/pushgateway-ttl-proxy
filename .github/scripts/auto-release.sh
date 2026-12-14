@@ -21,6 +21,7 @@ unreleased=(
   ':(exclude).github/'
   ':(exclude)integration/'
   ':(exclude,glob)**/*_test.go'
+  ':(exclude).golangci.yml'
   ':(exclude)CONTRIBUTING.md'
   ':(exclude)SECURITY.md'
 )
