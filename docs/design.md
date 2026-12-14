@@ -643,17 +643,31 @@ CI runs on GitHub Actions and follows what Pushgateway's own workflows check, wi
 | Job | Contents | Runs on | Required |
 |---|---|---|---|
 | test | `go vet`, `go test -race ./...` for unit tests, and no diff from `go mod tidy` | Pull requests and pushes | Yes |
-| lint | golangci-lint with Pushgateway's configuration: `modernize`, `revive` and `staticcheck`, formatted with `gofumpt` and `goimports` | Pull requests and pushes | Yes |
+| lint | golangci-lint with Pushgateway's configuration: `modernize`, `revive` and `staticcheck`, formatted with `gofumpt` and `goimports`. This project adds `gosec` | Pull requests and pushes | Yes |
 | govulncheck | Known vulnerabilities in dependencies and the standard library | Pull requests and pushes | Yes |
 | integration | Integration tests against the reference Pushgateway image | Pull requests and pushes | Yes |
 | integration-latest | The same tests against the latest Pushgateway image | Daily | No. A failure notifies the maintainer |
 | performance | The [performance check](#performance-check) against the reference Pushgateway image | Pull requests and pushes | Yes |
 | release-snapshot | GoReleaser in snapshot mode: builds the archives, SBOMs and images as a release would, without publishing, and runs the image's `--version` | Pull requests and pushes | Yes |
-| auto-release | Decides whether an [automatic patch release](#automatic-patch-releases) is due and, if so, runs the jobs above except govulncheck on the commit to release, then tags and releases it. Fails when a [fix is overdue](#overdue-fixes) or [dependency updates stall](#stalled-dependency-updates) | Daily | No. A failure notifies the maintainer |
+| zizmor | [zizmor](https://docs.zizmor.sh/) audits the workflows and the Dependabot configuration, with its results in the job log | Pull requests and pushes | Yes |
+| auto-release | Decides whether an [automatic patch release](#automatic-patch-releases) is due and, if so, runs the jobs above except govulncheck and zizmor on the commit to release, then tags and releases it. Fails when a [fix is overdue](#overdue-fixes) or [dependency updates stall](#stalled-dependency-updates) | Daily | No. A failure notifies the maintainer |
 
 - Tests run on the latest stable Go release only.
 - There is no coverage threshold.
 - Actions are pinned to commit SHAs, as in Pushgateway. Workflows default to `contents: read` and hold no secrets.
+
+Static analysis for security covers the Go code and the workflows:
+
+- [gosec](https://github.com/securego/gosec) runs as a golangci-lint linter, with all of its rules. It skips `_test.go` files, which are not shipped: the integration tests start `docker` with arguments built at run time and create files with loose permissions on purpose.
+- zizmor audits the workflows and the Dependabot configuration.
+
+Both must be free to use for anyone who copies this repository, including a company in a private repository, and must not change what this repository distributes under the Apache License. gosec is under the Apache License 2.0, and zizmor and its action under the MIT license. golangci-lint, which the lint job already uses, is under the GPL 3.0; it only runs in CI and is not distributed, and its output is not covered by its license. The same condition excludes CodeQL, whose terms forbid analyzing code that is not open source without a paid license, and Semgrep's rules, whose license forbids distributing them.
+
+zizmor runs through `zizmorcore/zizmor-action` with `advanced-security: false`. With that setting the action prints the findings and fails on any of them, instead of uploading SARIF to code scanning. Code scanning on a private repository needs a paid GitHub Code Security license, so uploading would fail the condition above in a private copy.
+
+- `.github/zizmor.yml` lowers the minimum Dependabot cooldown that zizmor accepts from its default of seven days to three, the value chosen in [Dependency updates](#dependency-updates).
+- Other findings are fixed rather than ignored. Workflows in this repository are called with the self-repository syntax `$/`, `actions/setup-go` does not restore caches in the jobs that build release artifacts, and the checkout in the job that pushes the release tag states `persist-credentials: true`, as that push needs the credentials.
+- The action's commit SHA fixes the zizmor version. When Dependabot updates the action and the new version reports new findings, the zizmor job fails on that pull request, auto-merge waits, and the maintainer decides whether to fix or ignore each finding.
 
 The daily auto-release and integration-latest jobs are what make the project low-maintenance: the first releases fixes in dependencies and in Go and reports only fixes that do not arrive on their own, and the second reveals upstream drift, without any code change.
 
