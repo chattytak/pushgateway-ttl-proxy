@@ -673,6 +673,25 @@ The daily auto-release and integration-latest jobs are what make the project low
 
 GitHub disables scheduled workflows in a public repository after 60 days without repository activity. GitHub's documentation does not define repository activity. Dependency updates are merged into `main` by GitHub Actions on behalf of Dependabot, and whether those count is unknown. The daily `auto-release` workflow therefore re-enables the scheduled workflows through the API in a separate `keepalive` job, the only job with `actions: write`. The call needs only `GITHUB_TOKEN`. That re-enabling restarts the 60 days is a common assumption, not something GitHub's documentation states. If the schedules stop anyway, the maintainer re-enables them. Users have reported a warning email a week before scheduled workflows are disabled, but the documentation does not promise one. Notifications for scheduled runs go to the user who created the workflow or last changed its cron schedule, who needs Actions notifications enabled.
 
+### Failure recovery
+
+A run repairs what it can by itself, and fails only when a human has to look. A failed run therefore always means something, and GitHub's notification of it is enough.
+
+- **Retry in place.** Every step that uses the network retries until a temporary outage has had time to pass. GoReleaser, `actions/attest`, `actions/checkout`, `docker/setup-qemu-action` and `docker/setup-buildx-action` already retry on their own. Commands go through `.github/scripts/retry.sh`, which repeats them with growing pauses for up to ten minutes and limits the time of each attempt, so that a hanging command becomes a failed attempt: installing Go tools, downloading modules, pulling the Pushgateway image, logging in to GHCR, `gh` calls and pushing the tag. Other actions get three attempts: following steps call the action again, after a pause, when the previous attempt failed, using `continue-on-error` and the step's `outcome`. These are `actions/setup-go`, the Syft installer, `golangci/golangci-lint-action`, `zizmorcore/zizmor-action` and `dependabot/fetch-metadata`.
+- **Continue from what exists.** A release publishes things that cannot be undone, so its workflow [does only what is missing](#resuming-a-release).
+- **Do not retry a verdict.** A failed test, a finding by a linter or govulncheck, an untidy `go.mod` or a missing changelog section fails at once. Fetching and judging are separate steps for this reason. Where an action does both, as zizmor's does, it is repeated and reports the same finding.
+- **Do not take a failed query for an empty result.** A script stops with an error when a command that supplies its data still fails after the retries, including inside a pipe or a process substitution, whose status bash otherwise ignores.
+
+The error annotation of a failed run is understandable on its own, without opening a log or another job. There is one for each thing that failed, stating what is affected, why, what to do, and a link. For example:
+
+```text
+PR #58 (bump golangci-lint-action from 9.3.0 to 10.0.0) cannot be merged: release-snapshot failed.
+Cause: The Syft installer failed to install v1.57.2 (3 attempts)
+Next: rerun the failed job once the cause is gone. https://github.com/...
+```
+
+The cause is read from the failed job's own annotations through the API. The jobs of the auto-release workflow that report are named `fixes-not-released` and `updates-not-merged`. When a script stops, it names what it was doing and the command that failed.
+
 ### Pull request workflow
 
 CI is introduced together with the first code. From then on, every change to `main`, including documentation, goes through a pull request, for the maintainer as for any contributor.
@@ -713,7 +732,7 @@ Version numbers do not track Pushgateway, because the proxy needs its own fix re
 - `actions/attest` creates build provenance attestations for the archives and the image. Users verify them with `gh attestation verify`.
 - `CHANGELOG.md` is written by hand. Changes collect under "Unreleased", and the maintainer renames that heading to the version before tagging. The release workflow takes the release notes from that version's section and fails if there is none. A pre-release tag such as `v0.2.0-rc.1` uses the section of the version it leads to, `0.2.0`, unless it has a section of its own. Changes that touch the compatibility promises are called out.
 - Pre-release tags become GitHub pre-releases, and their images get only the version tag, not `latest`. A release can be tried as a pre-release first, because publishing to GHCR and creating attestations run only in the release workflow. The release workflow tells GoReleaser which tag was pushed, so a release can be tagged on the same commit as its last pre-release. Without that, GoReleaser picked the pre-release tag on the first `v0.1.0` run and failed, after pushing a new image under the pre-release's tag.
-- The repository has [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases) enabled. Once a release is published, its tag cannot be moved and its assets cannot be changed. GoReleaser creates each release as a draft, uploads the assets and publishes it last, so a failed run leaves a draft that can be retried, while a fix to a published release needs a new version.
+- The repository has [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases) enabled. Once a release is published, its tag cannot be moved and its assets cannot be changed. GoReleaser creates each release as a draft, uploads the assets and publishes it last, so a failed run leaves a draft, which the next run [replaces](#resuming-a-release), while a fix to a published release needs a new version.
 - Pull requests do not exercise the release workflow, so the `release-snapshot` job builds everything a release builds. Only logging in to GHCR, pushing and attesting remain untested until a release runs.
 - The release workflow uses GoReleaser 2.x, the latest within that major version, and installs Syft, QEMU and Buildx for the SBOMs and the multi-architecture image. The `Dockerfile` pins the base image by digest, and Dependabot updates the digest.
 
@@ -741,15 +760,31 @@ How it works:
 - `main` accepts changes only through pull requests, so an automatic release cannot add a section to `CHANGELOG.md`. Its release notes list the dependency updates it contains, the Go version and the vulnerabilities it fixes, and only the release page records it. The next human release's section covers the changes since the last human release.
 - The release workflow called this way runs with the context of the calling run on `main`, so the source ref recorded in the attestations of an automatic release is `refs/heads/main`, not the tag. `gh attestation verify` with `-R` checks the repository and not the ref, so it accepts both kinds of release.
 
+### Resuming a release
+
+A release can still stop halfway, for example when the runner is lost, and what it has already published cannot be undone. The release workflow therefore looks at what exists for the tag and does only what is missing, so running it again is always safe:
+
+| State of the tag | What the workflow does |
+|---|---|
+| No release, or only a draft | Deletes the draft, builds, and publishes. An image already pushed for the tag is replaced |
+| Published, with attestations missing | Builds nothing and attests what is missing |
+| Published and attested | Nothing |
+
+- Publishing and attesting are separate jobs, so that attesting can be repeated without building again. The publishing job passes on the digests of the archives and of the image. When it finds the release already published, it reads them from the release's `sha256sums.txt` and from the registry.
+- GoReleaser runs with `release.preflight.fail_on_error`, so that it stops before pushing an image if the release has been published after all. Its default is to continue, which would replace the published image with a different build.
+- The tag's message carries the notes of an automatic release, so that the release can be resumed from the tag alone. A tag pushed by a human takes its notes from `CHANGELOG.md`, as before.
+- Pushing the tag succeeds if the tag already exists on the same commit.
+- The auto-release workflow first checks the newest tag. If it is more than three hours old and its release is not complete, the workflow completes that release before deciding on a new one. The three hours keep it from interfering with a release that is still running. Without this check, a tag without a release would stop every later automatic release.
+
 ### Overdue fixes
 
 The project is left unattended, so the maintainer is notified only when a fix does not arrive on its own. Fixes are expected to reach a release within about five days: Dependabot waits three days after a release, runs once a day, and the auto-release workflow runs once a day, and GitHub has started scheduled runs more than half a day late. A vulnerability that govulncheck reports in code that the last release's binary calls is overdue when it has a fixed version, no release is due that removes it, and its fix has been available for more than seven days. For a module, the fix has been available since the fixed version was published, as the Go module proxy records it. For Go itself, the run counts from the publication of the vulnerability's entry in the Go vulnerability database, which may be later than the fixing Go release.
 
-The auto-release workflow then fails, which notifies the maintainer, and its job summary names the vulnerabilities and their fixed versions. Typical causes are a fix that needs a major update, an update whose integration tests fail, or human changes waiting on `main`. Vulnerabilities without a fixed version are listed in the summary but do not fail the run, because no update can remove them. A vulnerability waiting for its fix is otherwise not reported, so the scheduled runs do not fail every day while an update is on its way. govulncheck still runs on pull requests and pushes, where a finding blocks the change.
+The auto-release workflow then fails, which notifies the maintainer, and its [error annotations](#failure-recovery) name the vulnerabilities and their fixed versions. Typical causes are a fix that needs a major update, an update whose integration tests fail, or human changes waiting on `main`. Vulnerabilities without a fixed version are listed in the summary but do not fail the run, because no update can remove them. A vulnerability waiting for its fix is otherwise not reported, so the scheduled runs do not fail every day while an update is on its way. govulncheck still runs on pull requests and pushes, where a finding blocks the change.
 
 ### Stalled dependency updates
 
-Dependency updates can also stop without a vulnerability that would reveal it: Dependabot may not run, an update may not resolve, or its pull request may fail a check. The auto-release workflow therefore also fails, naming the reasons in its job summary, when:
+Dependency updates can also stop without a vulnerability that would reveal it: Dependabot may not run, an update may not resolve, or its pull request may fail a check. The auto-release workflow therefore also fails, naming the reasons in its [error annotations](#failure-recovery), when:
 
 - A module required in `go.mod`, directly or indirectly, has a newer version than `main` uses, and that version was published more than seven days ago, as `go list -m -u` reports it. Only the modules in `go.mod` are checked, because Dependabot updates only those, while `go list -m all` also lists other modules in the module graph.
 - An open pull request by Dependabot has a failed check. Its age says nothing, because Dependabot opens a new pull request for a group and closes the old one whenever the versions in it change. This check also covers GitHub Actions and the base image, which the first one does not.
