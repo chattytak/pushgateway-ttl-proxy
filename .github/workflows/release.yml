@@ -41,25 +41,23 @@ jobs:
           ref: ${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: $/.github/actions/setup-go
         with:
-          go-version: stable
-          check-latest: true
           # Release artifacts are not built from caches.
-          cache: false
+          cache: 'false'
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: syft
-        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-      - name: Put Syft on the PATH for GoReleaser
+      # retry gives the command no stdin, so a shell passes the password.
+      - name: Log in to GHCR
         env:
-          SYFT: ${{ steps.syft.outputs.cmd }}
-        run: dirname "$SYFT" >> "$GITHUB_PATH"
+          PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: retry sh -c 'printf %s "$PASSWORD" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin'
+      - uses: $/.github/actions/setup-syft
+      # GoReleaser's hook runs go-licenses, and finds it in the module cache.
+      - name: Download the modules
+        run: |
+          retry go mod download
+          retry go install "$(grep -o 'github.com/google/go-licenses/[^ ]*' .goreleaser.yaml)"
       # Notes given by the caller are used as they are. Otherwise they come
       # from CHANGELOG.md, where a pre-release such as v0.2.0-rc.1 uses the
       # section of the version it leads to, 0.2.0, unless it has its own.

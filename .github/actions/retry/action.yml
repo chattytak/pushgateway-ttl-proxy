@@ -1,0 +1,7 @@
+name: Set up retry
+description: Puts the retry command on the PATH. It needs no checkout.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sudo install "$GITHUB_ACTION_PATH/retry" /usr/local/bin/retry

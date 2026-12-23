@@ -18,7 +18,10 @@ updates:
         patterns:
           - "*"
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # "/" covers .github/workflows, but not the actions of this repository.
+    directories:
+      - "/"
+      - "/.github/actions/*"
     # Every day. The daily interval skips weekends.
     schedule:
       interval: "cron"

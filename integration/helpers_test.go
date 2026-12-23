@@ -20,6 +20,7 @@
 //	go test -tags integration ./integration/
 //
 // PUSHGATEWAY_IMAGE selects another image, such as prom/pushgateway:latest.
+// An image that is already present is not pulled again.
 package integration
 
 import (
@@ -91,9 +92,12 @@ func run(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "building the proxy:", err)
 		return 1
 	}
-	if out, err := exec.Command("docker", "pull", "-q", image).CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "pulling %s: %v\n%s", image, err, out)
-		return 1
+	// CI pulls the image beforehand, with retries.
+	if err := exec.Command("docker", "image", "inspect", image).Run(); err != nil {
+		if out, err := exec.Command("docker", "pull", "-q", image).CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "pulling %s: %v\n%s", image, err, out)
+			return 1
+		}
 	}
 	fmt.Fprintln(os.Stderr, "Pushgateway image:", image)
 	return m.Run()
