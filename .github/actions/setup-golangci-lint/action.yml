@@ -1,0 +1,39 @@
+# Calls the action again when it fails. See "Failure recovery" in
+# docs/design.md.
+name: Set up golangci-lint
+description: Installs golangci-lint and puts it on the PATH
+inputs:
+  version:
+    description: Version of golangci-lint
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+      with:
+        version: ${{ inputs.version }}
+        install-only: true
+        skip-cache: true
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+    - id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+      with:
+        version: ${{ inputs.version }}
+        install-only: true
+        skip-cache: true
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 300
+    - id: third
+      if: steps.second.outcome == 'failure'
+      uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+      with:
+        version: ${{ inputs.version }}
+        install-only: true
+        skip-cache: true

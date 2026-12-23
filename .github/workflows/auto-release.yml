@@ -33,12 +33,13 @@ jobs:
     permissions:
       actions: write
     steps:
+      - uses: $/.github/actions/retry
       - name: Re-enable the scheduled workflows
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for workflow in auto-release.yml integration-latest.yml; do
-            gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/enable"
+            retry gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/enable"
           done
 
   decide:
@@ -63,12 +64,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          check-latest: true
+      - uses: $/.github/actions/setup-go
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: retry go install golang.org/x/vuln/cmd/govulncheck@latest
       - id: decide
         name: Decide whether a release is due
         run: .github/scripts/auto-release.sh
@@ -131,6 +129,7 @@ jobs:
           ref: ${{ needs.decide.outputs.ref }}
           # The tag is pushed with these credentials.
           persist-credentials: true
+      - uses: $/.github/actions/retry
       - name: Push the tag
         env:
           TAG: ${{ needs.decide.outputs.tag }}
@@ -138,7 +137,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git tag -a "$TAG" -m "$TAG"
-          git push origin "refs/tags/$TAG"
+          retry git push origin "refs/tags/$TAG"
 
   # A tag pushed with GITHUB_TOKEN does not start the release workflow, so it
   # is called here.

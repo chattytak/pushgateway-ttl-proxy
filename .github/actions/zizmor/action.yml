@@ -1,0 +1,36 @@
+# Calls the action again when it fails. See "Failure recovery" in
+# docs/design.md. The action writes what zizmor reports to $RUNNER_TEMP/zizmor.
+# When there is a report, zizmor ran, and its findings fail the job at once.
+name: zizmor
+description: Audits the workflows with zizmor
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+      with:
+        advanced-security: false
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: if [ -s "$RUNNER_TEMP/zizmor" ]; then exit 1; fi
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+    - id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+      with:
+        advanced-security: false
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: if [ -s "$RUNNER_TEMP/zizmor" ]; then exit 1; fi
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 300
+    - id: third
+      if: steps.second.outcome == 'failure'
+      uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+      with:
+        advanced-security: false

@@ -1,0 +1,27 @@
+# Calls the action again when it fails. See "Failure recovery" in
+# docs/design.md.
+name: Set up Syft
+description: Installs Syft and puts it on the PATH
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+    - id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 300
+    - id: third
+      if: steps.second.outcome == 'failure'
+      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+    - shell: bash
+      env:
+        SYFT: ${{ steps.first.outputs.cmd || steps.second.outputs.cmd || steps.third.outputs.cmd }}
+      run: sudo install "$SYFT" /usr/local/bin/syft

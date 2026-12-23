@@ -1,0 +1,27 @@
+# Calls the action again when it fails. See "Failure recovery" in
+# docs/design.md.
+name: Dependabot metadata
+description: Reads what a Dependabot pull request updates
+outputs:
+  update-type:
+    description: The highest semver change in the pull request
+    value: ${{ steps.first.outputs.update-type || steps.second.outputs.update-type || steps.third.outputs.update-type }}
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+    - id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 300
+    - id: third
+      if: steps.second.outcome == 'failure'
+      uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0

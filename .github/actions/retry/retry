@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Usage: retry [--verdict STATUS] COMMAND [ARG]...
+#
+# Runs a command that uses the network until it succeeds, for up to ten
+# minutes, with growing pauses. An attempt that takes longer than five
+# minutes is stopped and counts as failed. See "Failure recovery" in
+# docs/design.md.
+#
+# STATUS is the exit status with which the command reports a finding rather
+# than a failure. It ends the retries at once.
+#
+# Only the output of the last attempt is written to stdout, so that the output
+# can be captured. The command must not read stdin.
+set -uo pipefail
+
+limit="${RETRY_LIMIT:-600}"
+attempt_limit="${RETRY_ATTEMPT_LIMIT:-300}"
+pauses=(5 15 30 60 120)
+
+verdict=
+if [ "${1:-}" = --verdict ]; then
+  verdict="$2"
+  shift 2
+fi
+
+# On one line, because an annotation ends at the end of the line.
+shown="$(tr -s '[:space:]' ' ' <<< "$*")"
+
+out="$(mktemp)"
+trap 'rm -f "$out"' EXIT
+start=$SECONDS
+attempt=0
+while true; do
+  attempt=$((attempt + 1))
+  status=0
+  timeout --kill-after=10 "$attempt_limit" "$@" > "$out" < /dev/null || status=$?
+  if [ "$status" -eq 0 ] || [ "$status" = "$verdict" ]; then
+    cat "$out"
+    exit "$status"
+  fi
+  # The last pause repeats.
+  pause="${pauses[attempt - 1]:-${pauses[-1]}}"
+  if [ $((SECONDS - start + pause)) -ge "$limit" ]; then
+    break
+  fi
+  echo "Attempt ${attempt} failed with status ${status}. Trying again in ${pause} seconds: ${shown}" >&2
+  sleep "$pause"
+done
+cat "$out" >&2
+echo "::error::Failed ${attempt} times in $((SECONDS - start)) seconds, last with status ${status}: ${shown}" >&2
+exit "$status"

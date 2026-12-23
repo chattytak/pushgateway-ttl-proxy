@@ -1,0 +1,40 @@
+# Calls the action again when it fails. See "Failure recovery" in
+# docs/design.md.
+name: Set up Go
+description: Installs the latest stable Go, and the retry command
+inputs:
+  cache:
+    description: Whether to restore and save the Go caches
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: $/.github/actions/retry
+    - id: first
+      continue-on-error: true
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        check-latest: true
+        cache: ${{ inputs.cache }}
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+    - id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        check-latest: true
+        cache: ${{ inputs.cache }}
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 300
+    - id: third
+      if: steps.second.outcome == 'failure'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        check-latest: true
+        cache: ${{ inputs.cache }}
