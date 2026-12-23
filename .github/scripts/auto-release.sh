@@ -2,13 +2,13 @@
 # Decides whether an automatic patch release is due, as described under
 # "Automatic patch releases" in docs/design.md.
 #
-# Runs in a full clone with main checked out, with Go, govulncheck, gh and jq
-# on the PATH and GH_TOKEN set. When a release is due, it writes tag, ref,
-# baseline and notes to $GITHUB_OUTPUT, unless DRY_RUN is true. Once it has
-# looked at the last release, it also writes overdue and stalled, the
-# numbers of overdue fixes and stalled dependency updates described under
-# "Overdue fixes" and "Stalled dependency updates" in docs/design.md, even
-# in a dry run.
+# Runs in a full clone with main checked out, with Go, govulncheck, gh, jq and
+# retry, from .github/actions/retry, on the PATH and GH_TOKEN set. When a
+# release is due, it writes tag, ref, baseline and notes to $GITHUB_OUTPUT,
+# unless DRY_RUN is true. Once it has looked at the last release, it also
+# writes overdue and stalled, the numbers of overdue fixes and stalled
+# dependency updates described under "Overdue fixes" and "Stalled dependency
+# updates" in docs/design.md, even in a dry run.
 # Either way it explains the decision in the step summary.
 
 set -euo pipefail
@@ -45,7 +45,7 @@ overdue_after=$((7 * 24 * 60 * 60))
 
 # Writes govulncheck's JSON output for the binary $1 to $2.
 scan() {
-  govulncheck -mode=binary -format json "$1" > "$2"
+  retry govulncheck -mode=binary -format json "$1" > "$2"
 }
 
 # Vulnerabilities in code that the binary actually calls, from scan's output,
@@ -86,7 +86,7 @@ if ! git merge-base --is-ancestor "$latest" HEAD; then
 fi
 
 # Vulnerabilities in the binary that was released.
-gh release download "$latest" --pattern '*_linux_amd64.tar.gz' --dir "$work/released"
+retry gh release download "$latest" --clobber --pattern '*_linux_amd64.tar.gz' --dir "$work/released"
 tar -xzf "$work"/released/*_linux_amd64.tar.gz -C "$work/released" pushgateway-ttl-proxy
 scan "$work/released/pushgateway-ttl-proxy" "$work/released.json"
 affected "$work/released.json" > "$work/released.txt"
@@ -106,7 +106,7 @@ fi
 
 # Vulnerabilities in the same code built with this Go release.
 git worktree add --quiet --detach "$work/src" "$ref"
-(cd "$work/src" && CGO_ENABLED=0 go build -trimpath -o "$work/candidate" .)
+(cd "$work/src" && retry go mod download && CGO_ENABLED=0 go build -trimpath -o "$work/candidate" .)
 scan "$work/candidate" "$work/candidate.json"
 affected "$work/candidate.json" > "$work/candidate.txt"
 fixed="$(comm -23 "$work/released.txt" "$work/candidate.txt")"
@@ -116,6 +116,9 @@ goversion="$(go env GOVERSION)"
 # too long without being released. A release that is due removes the ones in
 # $fixed, which are therefore not overdue.
 now="$(date -u +%s)"
+# Bash ignores the status of a process substitution, so the data that a loop
+# reads is written to a file first, here and below.
+called "$work/released.json" > "$work/called.tsv"
 overdue=()
 unfixable=()
 while IFS=$'\t' read -r id module version; do
@@ -133,13 +136,13 @@ while IFS=$'\t' read -r id module version; do
       ;;
     *)
       # When the fixed version was published, as the module proxy records it.
-      since="$(go list -m -json "${module}@${version}" | jq -r .Time)"
+      since="$(retry go list -m -json "${module}@${version}" | jq -r .Time)"
       ;;
   esac
   if [ $((now - $(date -u -d "$since" +%s))) -gt "$overdue_after" ]; then
     overdue+=("[${id}](https://pkg.go.dev/vuln/${id}) in ${module}, fixed in ${version} since ${since}")
   fi
-done < <(called "$work/released.json")
+done < "$work/called.tsv"
 echo "overdue=${#overdue[@]}" >> "$output"
 if [ "${#overdue[@]}" -gt 0 ]; then
   say "Overdue fixes in ${latest}, available for more than seven days:"
@@ -162,22 +165,25 @@ fi
 # modules in go.mod, which Dependabot updates, and open Dependabot pull
 # requests with a failed check.
 stalled=()
-mapfile -t required < <(go mod edit -json | jq -r '.Require[]?.Path')
+go mod edit -json | jq -r '.Require[]?.Path' > "$work/required.txt"
+mapfile -t required < "$work/required.txt"
 if [ "${#required[@]}" -gt 0 ]; then
+  GOFLAGS=-mod=readonly retry go list -m -u -json "${required[@]}" |
+    jq -r 'select(.Update) | [.Path, .Version, .Update.Version, .Update.Time] | @tsv' > "$work/updates.tsv"
   while IFS=$'\t' read -r module version newer since; do
     if [ $((now - $(date -u -d "$since" +%s))) -gt "$overdue_after" ]; then
       stalled+=("${module} ${version} has ${newer}, published ${since}")
     fi
-  done < <(GOFLAGS=-mod=readonly go list -m -u -json "${required[@]}" |
-    jq -r 'select(.Update) | [.Path, .Version, .Update.Version, .Update.Time] | @tsv')
+  done < "$work/updates.tsv"
 fi
-while IFS=$'\t' read -r number title; do
-  stalled+=("#${number} ${title} has a failed check")
-done < <(gh pr list --author app/dependabot --state open --limit 100 \
+retry gh pr list --author app/dependabot --state open --limit 100 \
   --json number,title,statusCheckRollup \
   --jq '.[] | select(any(.statusCheckRollup[];
       (.conclusion // "" | IN("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")) or
-      (.state // "" | IN("FAILURE", "ERROR")))) | [.number, .title] | @tsv')
+      (.state // "" | IN("FAILURE", "ERROR")))) | [.number, .title] | @tsv' > "$work/pulls.tsv"
+while IFS=$'\t' read -r number title; do
+  stalled+=("#${number} ${title} has a failed check")
+done < "$work/pulls.tsv"
 echo "stalled=${#stalled[@]}" >> "$output"
 if [ "${#stalled[@]}" -gt 0 ]; then
   say "Stalled dependency updates:"
