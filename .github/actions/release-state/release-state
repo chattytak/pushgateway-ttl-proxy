@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Usage: release-state TAG
+#
+# Prints how far the release of a tag has come, as lines for $GITHUB_OUTPUT.
+# See "Resuming a release" in docs/design.md.
+#
+#   state      unpublished, unattested or complete
+#   image      digest of the published image
+#   checksums  SHA-256 of the published sha256sums.txt
+#   archives   lines of sha256sums.txt for the archives without provenance
+#   attest-image  true when the image has no provenance
+#
+# Only state is printed for an unpublished release. Needs gh with GH_TOKEN,
+# jq, curl, docker buildx and retry, from .github/actions/retry, on the PATH.
+# It only reads.
+set -euo pipefail
+
+repository="${GITHUB_REPOSITORY:-chattytak/pushgateway-ttl-proxy}"
+registry="ghcr.io/${repository}"
+absent=4
+
+# The checks below run themselves through retry, which tells an answer that
+# something is absent from a failure to ask.
+case "$1" in
+  --get)
+    body="$(mktemp)"
+    trap 'rm -f "$body"' EXIT
+    status="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' \
+      --header "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${repository}/$2")"
+    case "$status" in
+      200) cat "$body" ;;
+      404) exit "$absent" ;;
+      *) echo "HTTP ${status} for $2" >&2; exit 1 ;;
+    esac
+    exit
+    ;;
+  --manifest)
+    if manifest="$(docker buildx imagetools inspect --raw "${registry}:$2" 2>&1)"; then
+      printf '%s\n' "$manifest"
+      exit
+    fi
+    echo "$manifest" >&2
+    [[ "$manifest" == *": not found" ]] && exit "$absent"
+    exit 1
+    ;;
+esac
+
+# Prints what $1 $2 finds, or nothing when it is absent.
+find_or_empty() {
+  local status=0
+  retry --verdict "$absent" "$0" "$1" "$2" || status=$?
+  [ "$status" -eq "$absent" ] || return "$status"
+}
+
+# Whether GitHub holds build provenance for a digest. GitHub adds a release
+# attestation of its own to an immutable release, which does not count.
+has_provenance() {
+  local found
+  found="$(find_or_empty --get "attestations/$1?predicate_type=provenance")" || exit 1
+  [ -n "$found" ] && [ "$(jq '.attestations | length' <<< "$found")" -gt 0 ]
+}
+
+# Whether the registry holds build provenance for a digest. actions/attest
+# writes it after storing the provenance on GitHub.
+has_provenance_in_registry() {
+  local found
+  found="$(find_or_empty --manifest "${1/:/-}")" || exit 1
+  [ -n "$found" ] && jq --exit-status 'any(.manifests[]?;
+    .annotations["dev.sigstore.bundle.predicateType"] // "" | startswith("https://slsa.dev/provenance/"))' \
+    <<< "$found" > /dev/null
+}
+
+tag="$1"
+# Finds published releases only, not drafts.
+release="$(find_or_empty --get "releases/tags/${tag}")"
+if [ -z "$release" ]; then
+  echo "state=unpublished"
+  exit 0
+fi
+
+sums="$(retry gh release download "$tag" --repo "$repository" --pattern sha256sums.txt --output -)"
+image="$(retry docker buildx imagetools inspect "${registry}:${tag}" --format '{{json .Manifest.Digest}}' | jq --raw-output .)"
+archives=
+while read -r digest name; do
+  if [[ "$name" == *.tar.gz ]] && ! has_provenance "sha256:${digest}"; then
+    archives+="${digest}  ${name}"$'\n'
+  fi
+done <<< "$sums"
+attest_image=true
+if has_provenance "$image" && has_provenance_in_registry "$image"; then
+  attest_image=false
+fi
+
+if [ -z "$archives" ] && [ "$attest_image" = false ]; then
+  echo "state=complete"
+else
+  echo "state=unattested"
+fi
+echo "image=${image}"
+echo "checksums=$(sha256sum <<< "$sums" | cut -d ' ' -f 1)"
+echo "attest-image=${attest_image}"
+echo "archives<<END_OF_ARCHIVES"
+printf '%s' "$archives"
+echo "END_OF_ARCHIVES"

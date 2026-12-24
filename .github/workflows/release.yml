@@ -4,8 +4,10 @@ name: release
 # the container image, with build provenance attestations. This workflow
 # alone may write packages. It needs no secret besides GITHUB_TOKEN.
 #
-# The auto-release workflow calls it with a tag it has pushed and release
-# notes of its own. A pushed tag takes its notes from CHANGELOG.md.
+# The auto-release workflow calls it with a tag it has pushed.
+#
+# It does only what is missing for the tag, so running it again is safe. See
+# "Resuming a release" in docs/design.md.
 
 on:
   push:
@@ -17,59 +19,67 @@ on:
         description: Tag to release, already pushed
         type: string
         required: true
-      notes:
-        description: Release notes in Markdown
-        type: string
-        required: true
 
 permissions:
   contents: read
 
 jobs:
-  release:
-    name: release
+  publish:
+    name: publish
     runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.built.outputs.image }}
+      checksums: ${{ steps.built.outputs.checksums }}
     permissions:
+      attestations: read
       contents: write
       packages: write
-      id-token: write
-      attestations: write
-      artifact-metadata: write
     steps:
+      # Looked up here, and not in a job of its own, so that repeating this job
+      # does not rely on an earlier answer. Once published, nothing is built.
+      - id: state
+        uses: $/.github/actions/release-state
+        with:
+          tag: ${{ inputs.tag || github.ref_name }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.state.outputs.state == 'unpublished'
         with:
           ref: ${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
       - uses: $/.github/actions/setup-go
+        if: steps.state.outputs.state == 'unpublished'
         with:
           # Release artifacts are not built from caches.
           cache: 'false'
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: steps.state.outputs.state == 'unpublished'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.state.outputs.state == 'unpublished'
       # retry gives the command no stdin, so a shell passes the password.
       - name: Log in to GHCR
+        if: steps.state.outputs.state == 'unpublished'
         env:
           PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: retry sh -c 'printf %s "$PASSWORD" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin'
       - uses: $/.github/actions/setup-syft
+        if: steps.state.outputs.state == 'unpublished'
       # GoReleaser's hook runs go-licenses, and finds it in the module cache.
       - name: Download the modules
+        if: steps.state.outputs.state == 'unpublished'
         run: |
           retry go mod download
           retry go install "$(grep -o 'github.com/google/go-licenses/[^ ]*' .goreleaser.yaml)"
-      # Notes given by the caller are used as they are. Otherwise they come
-      # from CHANGELOG.md, where a pre-release such as v0.2.0-rc.1 uses the
-      # section of the version it leads to, 0.2.0, unless it has its own.
+      # From CHANGELOG.md, where a pre-release such as v0.2.0-rc.1 uses the
+      # section of the version it leads to, 0.2.0, unless it has its own. An
+      # automatic release has no section, and its tag's message has the notes.
       - name: Write the release notes
+        if: steps.state.outputs.state == 'unpublished'
+        shell: bash # With pipefail.
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
-          NOTES: ${{ inputs.notes }}
         run: |
-          if [ -n "$NOTES" ]; then
-            printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
-            exit 0
-          fi
           version="${TAG#v}"
           for v in "$version" "${version%%-*}"; do
             awk -v v="$v" '
@@ -81,29 +91,94 @@ jobs:
               exit 0
             fi
           done
-          echo "::error::CHANGELOG.md has no section for ${version}"
+          object="$(retry gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object | select(.type == "tag") | .sha')"
+          if [ -n "$object" ]; then
+            retry gh api "repos/${GITHUB_REPOSITORY}/git/tags/${object}" --jq .message | tail -n +3 > "$RUNNER_TEMP/notes.md"
+            if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+              exit 0
+            fi
+          fi
+          echo "::error::Neither CHANGELOG.md nor the message of ${TAG} has release notes for ${version}"
           exit 1
+      # A run that stopped before publishing leaves a draft, which GoReleaser
+      # does not reuse.
+      - name: Delete drafts of an earlier run
+        if: steps.state.outputs.state == 'unpublished'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          drafts="$(retry gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(.draft) | [.id, .tag_name] | @tsv')"
+          while IFS=$'\t' read -r id tag; do
+            if [ "$tag" = "$TAG" ]; then
+              echo "Deleting draft ${id}"
+              retry gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"
+            fi
+          done <<< "$drafts"
       # GoReleaser otherwise picks one of the tags pointing at HEAD, which can
       # be an earlier pre-release when a release is tagged on the same commit.
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        if: steps.state.outputs.state == 'unpublished'
         with:
           version: '~> v2'
           args: release --clean --release-notes=${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ inputs.tag || github.ref_name }}
-      - name: Find the image digest
-        id: image
+      - name: Record what was built
+        if: steps.state.outputs.state == 'unpublished'
+        id: built
+        shell: bash # With pipefail.
         run: |
-          digest="$(.github/scripts/image-digest.sh)"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          image="$(.github/scripts/image-digest.sh)"
+          checksums="$(sha256sum dist/sha256sums.txt | cut -d ' ' -f 1)"
+          printf 'image=%s\nchecksums=%s\n' "$image" "$checksums" >> "$GITHUB_OUTPUT"
+
+  # Separate from publishing, so that it can be repeated without building
+  # again, which would replace the published image.
+  attest:
+    name: attest
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - id: state
+        uses: $/.github/actions/release-state
+        with:
+          tag: ${{ inputs.tag || github.ref_name }}
+      - name: Check that what is published is what was built
+        if: needs.publish.outputs.image != ''
+        env:
+          BUILT: ${{ needs.publish.outputs.image }} ${{ needs.publish.outputs.checksums }}
+          PUBLISHED: ${{ steps.state.outputs.image }} ${{ steps.state.outputs.checksums }}
+        run: |
+          if [ "$BUILT" != "$PUBLISHED" ]; then
+            echo "::error::The published image and checksums (${PUBLISHED}) are not the ones that were built (${BUILT}). Nothing was attested."
+            exit 1
+          fi
+      - name: Log in to GHCR
+        env:
+          PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: retry sh -c 'printf %s "$PASSWORD" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin'
+      - name: List the archives to attest
+        if: steps.state.outputs.archives != ''
+        env:
+          ARCHIVES: ${{ steps.state.outputs.archives }}
+        run: printf '%s\n' "$ARCHIVES" > "$RUNNER_TEMP/archives.txt"
       - name: Attest the archives
+        if: steps.state.outputs.archives != ''
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
+          subject-checksums: ${{ runner.temp }}/archives.txt
       - name: Attest the image
+        if: steps.state.outputs.attest-image == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ghcr.io/chattytak/pushgateway-ttl-proxy
-          subject-digest: ${{ steps.image.outputs.digest }}
+          subject-digest: ${{ steps.state.outputs.image }}
           push-to-registry: true

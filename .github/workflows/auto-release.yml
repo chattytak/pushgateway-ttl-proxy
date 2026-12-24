@@ -48,6 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.decide.outputs.tag }}
+      resume: ${{ steps.decide.outputs.resume }}
       ref: ${{ steps.decide.outputs.ref }}
       baseline: ${{ steps.decide.outputs.baseline }}
       notes: ${{ steps.decide.outputs.notes }}
@@ -55,6 +56,7 @@ jobs:
       stalled: ${{ steps.decide.outputs.stalled }}
     # Reads open Dependabot pull requests and their checks.
     permissions:
+      attestations: read
       contents: read
       pull-requests: read
       checks: read
@@ -111,7 +113,7 @@ jobs:
   test:
     name: test
     needs: decide
-    if: needs.decide.outputs.tag != ''
+    if: needs.decide.outputs.tag != '' && needs.decide.outputs.resume != 'true'
     uses: $/.github/workflows/ci.yml
     with:
       ref: ${{ needs.decide.outputs.ref }}
@@ -131,19 +133,32 @@ jobs:
           persist-credentials: true
       - uses: $/.github/actions/retry
       - name: Push the tag
+        shell: bash # With pipefail.
         env:
           TAG: ${{ needs.decide.outputs.tag }}
+          REF: ${{ needs.decide.outputs.ref }}
+          NOTES: ${{ needs.decide.outputs.notes }}
         run: |
+          # An earlier attempt may have pushed it.
+          pushed="$(retry git ls-remote origin "refs/tags/${TAG}^{}" | cut -f 1)"
+          if [ "$pushed" = "$REF" ]; then
+            exit 0
+          fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git tag -a "$TAG" -m "$TAG"
+          # The release workflow takes the release notes from the message.
+          printf '%s\n\n%s\n' "$TAG" "$NOTES" > "$RUNNER_TEMP/message"
+          git tag -a --cleanup=verbatim -F "$RUNNER_TEMP/message" "$TAG"
           retry git push origin "refs/tags/$TAG"
 
   # A tag pushed with GITHUB_TOKEN does not start the release workflow, so it
-  # is called here.
+  # is called here. To resume a release, nothing is tested or tagged first.
   release:
     name: release
     needs: [decide, tag]
+    if: >-
+      !cancelled() && needs.decide.result == 'success' &&
+      (needs.tag.result == 'success' || needs.decide.outputs.resume == 'true')
     permissions:
       contents: write
       packages: write
@@ -153,4 +168,3 @@ jobs:
     uses: $/.github/workflows/release.yml
     with:
       tag: ${{ needs.decide.outputs.tag }}
-      notes: ${{ needs.decide.outputs.notes }}

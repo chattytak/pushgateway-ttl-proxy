@@ -756,7 +756,7 @@ How it works:
 - The `auto-release` workflow runs daily and on demand. A manual run can be a dry run, which only explains the decision.
 - `.github/scripts/auto-release.sh` makes the decision and writes it to the job summary. It downloads the last release's amd64 archive, builds the commit to release with the latest Go, and compares the vulnerabilities govulncheck reports in both. The workflow installs the latest govulncheck, as the govulncheck job does. The job can only read the repository. A bad govulncheck release could still cause an unneeded rebuild of the same code. It cannot reach the release artifacts through the Go build cache that `actions/setup-go` saves by default, because the jobs that build them do not restore caches. The project accepts this, as for the govulncheck job, rather than pinning govulncheck and updating it by hand.
 - Required checks on `main` do not require pull requests to be up to date, so the commit to release has not necessarily been tested as it is. The workflow runs the CI jobs on it first, with the performance check compared against the last release.
-- The workflow pushes an annotated tag for the next patch version with `GITHUB_TOKEN`. A tag pushed that way does not start the release workflow, so the same run calls the release workflow with the tag and its own release notes.
+- The workflow pushes an annotated tag for the next patch version with `GITHUB_TOKEN`. A tag pushed that way does not start the release workflow, so the same run calls the release workflow with the tag, whose message has the release notes.
 - `main` accepts changes only through pull requests, so an automatic release cannot add a section to `CHANGELOG.md`. Its release notes list the dependency updates it contains, the Go version and the vulnerabilities it fixes, and only the release page records it. The next human release's section covers the changes since the last human release.
 - The release workflow called this way runs with the context of the calling run on `main`, so the source ref recorded in the attestations of an automatic release is `refs/heads/main`, not the tag. `gh attestation verify` with `-R` checks the repository and not the ref, so it accepts both kinds of release.
 
@@ -770,9 +770,10 @@ A release can still stop halfway, for example when the runner is lost, and what 
 | Published, with attestations missing | Builds nothing and attests what is missing |
 | Published and attested | Nothing |
 
-- Publishing and attesting are separate jobs, so that attesting can be repeated without building again. The publishing job passes on the digests of the archives and of the image. When it finds the release already published, it reads them from the release's `sha256sums.txt` and from the registry.
-- GoReleaser runs with `release.preflight.fail_on_error`, so that it stops before pushing an image if the release has been published after all. Its default is to continue, which would replace the published image with a different build.
+- Publishing and attesting are separate jobs, so that attesting can be repeated without building again. The attesting job reads the digests of the archives from the release's `sha256sums.txt` and that of the image from the registry. After a build in the same run, it first checks that they are the ones that were built.
+- The publishing job looks at the state itself, before building, so that repeating the job alone does not rely on an earlier answer. Building again after publishing would replace the published image with a different build.
 - The tag's message carries the notes of an automatic release, so that the release can be resumed from the tag alone. A tag pushed by a human takes its notes from `CHANGELOG.md`, as before.
+- Only build provenance counts as an attestation. GitHub adds a release attestation of its own to every immutable release.
 - Pushing the tag succeeds if the tag already exists on the same commit.
 - The auto-release workflow first checks the newest tag. If it is more than three hours old and its release is not complete, the workflow completes that release before deciding on a new one. The three hours keep it from interfering with a release that is still running. Without this check, a tag without a release would stop every later automatic release.
 

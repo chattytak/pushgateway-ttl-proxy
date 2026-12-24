@@ -5,7 +5,8 @@
 # Runs in a full clone with main checked out, with Go, govulncheck, gh, jq and
 # retry, from .github/actions/retry, on the PATH and GH_TOKEN set. When a
 # release is due, it writes tag, ref, baseline and notes to $GITHUB_OUTPUT,
-# unless DRY_RUN is true. Once it has looked at the last release, it also
+# unless DRY_RUN is true. When the last release stopped halfway, it writes only
+# resume=true and its tag. Once it has looked at the last release, it also
 # writes overdue and stalled, the numbers of overdue fixes and stalled
 # dependency updates described under "Overdue fixes" and "Stalled dependency
 # updates" in docs/design.md, even in a dry run.
@@ -67,6 +68,29 @@ if [ -z "$latest" ]; then
   say "No release yet. The first release is published by hand."
   exit 0
 fi
+
+# A release that stopped halfway is completed before anything else. Until it
+# is, there is nothing to compare with. A recent tag may still be released by
+# another run.
+state="$("$(dirname "$0")/../actions/release-state/release-state" "$latest")"
+if ! grep -qx 'state=complete' <<< "$state"; then
+  tagged="$(git for-each-ref --format='%(creatordate:unix)' "refs/tags/${latest}")"
+  if [ $(($(date -u +%s) - tagged)) -le $((3 * 60 * 60)) ]; then
+    say "${latest} was tagged less than three hours ago and is not fully released yet. Nothing is decided until it is."
+    exit 0
+  fi
+  say "The release of ${latest} stopped halfway ($(head -n 1 <<< "$state")) and is resumed."
+  if [ "${DRY_RUN:-false}" = true ]; then
+    say "Dry run: nothing is released."
+    exit 0
+  fi
+  {
+    echo "resume=true"
+    echo "tag=${latest}"
+  } >> "$output"
+  exit 0
+fi
+
 if [[ "$latest" == *-* ]]; then
   say "The newest tag, ${latest}, is a pre-release. Automatic releases wait until the release it leads to is published."
   exit 0
