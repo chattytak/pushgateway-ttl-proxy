@@ -77,35 +77,35 @@ jobs:
           DRY_RUN: ${{ inputs.dry-run || false }}
 
   # Fails, and so notifies the maintainer, when fixes have not arrived on
-  # their own. The decide job's summary lists them. See "Overdue fixes" in
+  # their own, with an annotation for each. See "Overdue fixes" in
   # docs/design.md.
-  overdue:
-    name: overdue
+  fixes-not-released:
+    name: fixes-not-released
     needs: decide
-    if: needs.decide.outputs.overdue != '' && needs.decide.outputs.overdue != '0'
+    if: needs.decide.outputs.overdue != ''
     runs-on: ubuntu-latest
     steps:
-      - name: Report overdue fixes
+      - name: Report them
         env:
-          OVERDUE: ${{ needs.decide.outputs.overdue }}
+          ANNOTATIONS: ${{ needs.decide.outputs.overdue }}
         run: |
-          echo "::error::${OVERDUE} fix(es) available for more than seven days are not released. See the decide job's summary."
+          printf '%s\n' "$ANNOTATIONS"
           exit 1
 
   # Fails, and so notifies the maintainer, when dependency updates do not
-  # arrive on their own. The decide job's summary lists them. See "Stalled
+  # arrive on their own, with an annotation for each. See "Stalled
   # dependency updates" in docs/design.md.
-  stalled:
-    name: stalled
+  updates-not-merged:
+    name: updates-not-merged
     needs: decide
-    if: needs.decide.outputs.stalled != '' && needs.decide.outputs.stalled != '0'
+    if: needs.decide.outputs.stalled != ''
     runs-on: ubuntu-latest
     steps:
-      - name: Report stalled dependency updates
+      - name: Report them
         env:
-          STALLED: ${{ needs.decide.outputs.stalled }}
+          ANNOTATIONS: ${{ needs.decide.outputs.stalled }}
         run: |
-          echo "::error::${STALLED} dependency update(s) have stalled. See the decide job's summary."
+          printf '%s\n' "$ANNOTATIONS"
           exit 1
 
   # The commit to release has not necessarily been tested as it is, because
