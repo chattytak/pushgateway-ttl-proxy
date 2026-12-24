@@ -23,17 +23,31 @@ if [ "${1:-}" = --verdict ]; then
   shift 2
 fi
 
-# On one line, because an annotation ends at the end of the line.
-shown="$(tr -s '[:space:]' ' ' <<< "$*")"
+# Prints its arguments on one line of limited length, because an
+# annotation ends at the end of the line.
+shorten() {
+  local text
+  text="$(tr -s '[:space:]' ' ' <<< "$*")"
+  text="${text% }"
+  if [ "${#text}" -gt "$width" ]; then
+    text="${text:0:width}..."
+  fi
+  printf '%s' "$text"
+}
+width=80
+shown="$(shorten "$@")"
+width=300
 
 out="$(mktemp)"
-trap 'rm -f "$out"' EXIT
+err="$(mktemp)"
+trap 'rm -f "$out" "$err"' EXIT
 start=$SECONDS
 attempt=0
 while true; do
   attempt=$((attempt + 1))
   status=0
-  timeout --kill-after=10 "$attempt_limit" "$@" > "$out" < /dev/null || status=$?
+  timeout --kill-after=10 "$attempt_limit" "$@" > "$out" 2> "$err" < /dev/null || status=$?
+  cat "$err" >&2
   if [ "$status" -eq 0 ] || [ "$status" = "$verdict" ]; then
     cat "$out"
     exit "$status"
@@ -47,5 +61,14 @@ while true; do
   sleep "$pause"
 done
 cat "$out" >&2
-echo "::error::Failed ${attempt} times in $((SECONDS - start)) seconds, last with status ${status}: ${shown}" >&2
+# The last line usually says why.
+why="$(grep '[^[:space:]]' "$err" | tail -n 1)"
+if [ "$status" -eq 124 ]; then
+  why="It took longer than ${attempt_limit} seconds."
+fi
+title="${shown//'%'/%25}"
+title="${title//:/%3A}"
+title="${title//,/%2C}"
+why="$(shorten "${why:-No message}")"
+echo "::error title=Failed ${attempt} times in $((SECONDS - start)) seconds%3A ${title}::${why//'%'/%25} (status ${status})" >&2
 exit "$status"

@@ -685,12 +685,14 @@ A run repairs what it can by itself, and fails only when a human has to look. A 
 The error annotation of a failed run is understandable on its own, without opening a log or another job. There is one for each thing that failed, stating what is affected, why, what to do, and a link. For example:
 
 ```text
-PR #58 (bump golangci-lint-action from 9.3.0 to 10.0.0) cannot be merged: release-snapshot failed.
-Cause: The Syft installer failed to install v1.57.2 (3 attempts)
-Next: rerun the failed job once the cause is gone. https://github.com/...
+PR #58 cannot be merged
+build(deps): bump golangci/golangci-lint-action from 9.3.0 to 10.0.0
+Cause: release-snapshot failed: The Syft installer failed to install v1.57.2
+Next: rerun the failed job if the cause was temporary. Otherwise fix it, or close the pull request.
+https://github.com/...
 ```
 
-The cause is read from the failed job's own annotations through the API. The jobs of the auto-release workflow that report are named `fixes-not-released` and `updates-not-merged`. When a script stops, it names what it was doing and the command that failed.
+The cause is read from the failed job's own annotations through the API. The jobs of the auto-release workflow that report are named `fixes-not-released` and `updates-not-merged`. When the auto-release script stops, it names what it was doing.
 
 ### Pull request workflow
 

@@ -7,9 +7,9 @@
 # release is due, it writes tag, ref, baseline and notes to $GITHUB_OUTPUT,
 # unless DRY_RUN is true. When the last release stopped halfway, it writes only
 # resume=true and its tag. Once it has looked at the last release, it also
-# writes overdue and stalled, the numbers of overdue fixes and stalled
-# dependency updates described under "Overdue fixes" and "Stalled dependency
-# updates" in docs/design.md, even in a dry run.
+# writes overdue and stalled, error annotations for the overdue fixes and
+# stalled dependency updates described under "Overdue fixes" and "Stalled
+# dependency updates" in docs/design.md, one in a line, even in a dry run.
 # Either way it explains the decision in the step summary.
 
 set -euo pipefail
@@ -29,8 +29,48 @@ unreleased=(
 output="${GITHUB_OUTPUT:-/dev/null}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
+repository="https://github.com/${GITHUB_REPOSITORY:-chattytak/pushgateway-ttl-proxy}"
+run="${repository}/actions/runs/${GITHUB_RUN_ID:-}"
+
+# Prints an error annotation on one line, with the title $1 and the remaining
+# arguments as its lines.
+annotation() {
+  local title="$1" body
+  shift
+  body="$(printf '%s\n' "$@")"
+  title="${title//'%'/%25}"
+  title="${title//:/%3A}"
+  title="${title//,/%2C}"
+  title="${title//$'\n'/ }"
+  title="${title//$'\r'/}"
+  body="${body//'%'/%25}"
+  body="${body//$'\r'/}"
+  printf '::error title=%s::%s\n' "$title" "${body//$'\n'/%0A}"
+}
+
+# Writes the annotations after $1 to $output, as the output $1.
+write_annotations() {
+  local name="$1" delimiter
+  shift
+  [ "$#" -gt 0 ] || return 0
+  delimiter="annotations_$(openssl rand -hex 16)"
+  {
+    echo "${name}<<${delimiter}"
+    printf '%s\n' "$@"
+    echo "$delimiter"
+  } >> "$output"
+}
+
 work="$(mktemp -d)"
+doing="finding the last release"
 cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    annotation "auto-release stopped while ${doing}" \
+      "Cause: a command failed with status ${status}. The other annotation, or the log, shows its message." \
+      "Next: rerun the job if the cause was temporary. Tomorrow's run also tries again." \
+      "$run"
+  fi
   git worktree remove --force "$work/src" 2>/dev/null || true
   rm -rf "$work"
 }
@@ -69,6 +109,7 @@ if [ -z "$latest" ]; then
   exit 0
 fi
 
+doing="checking whether the release of ${latest} is complete"
 # A release that stopped halfway is completed before anything else. Until it
 # is, there is nothing to compare with. A recent tag may still be released by
 # another run.
@@ -110,6 +151,7 @@ if ! git merge-base --is-ancestor "$latest" HEAD; then
 fi
 
 # Vulnerabilities in the binary that was released.
+doing="looking for vulnerabilities in ${latest}"
 retry gh release download "$latest" --clobber --pattern '*_linux_amd64.tar.gz' --dir "$work/released"
 tar -xzf "$work"/released/*_linux_amd64.tar.gz -C "$work/released" pushgateway-ttl-proxy
 scan "$work/released/pushgateway-ttl-proxy" "$work/released.json"
@@ -128,6 +170,7 @@ else
   ref="$(git rev-parse "${latest}^{commit}")"
 fi
 
+doing="building with the latest Go and looking for vulnerabilities in the result"
 # Vulnerabilities in the same code built with this Go release.
 git worktree add --quiet --detach "$work/src" "$ref"
 (cd "$work/src" && retry go mod download && CGO_ENABLED=0 go build -trimpath -o "$work/candidate" .)
@@ -143,7 +186,9 @@ now="$(date -u +%s)"
 # Bash ignores the status of a process substitution, so the data that a loop
 # reads is written to a file first, here and below.
 called "$work/released.json" > "$work/called.tsv"
+doing="looking up since when the fixes have been available"
 overdue=()
+overdue_annotations=()
 unfixable=()
 while IFS=$'\t' read -r id module version; do
   if grep -qxF "$id" <<< "$fixed"; then
@@ -165,9 +210,13 @@ while IFS=$'\t' read -r id module version; do
   esac
   if [ $((now - $(date -u -d "$since" +%s))) -gt "$overdue_after" ]; then
     overdue+=("[${id}](https://pkg.go.dev/vuln/${id}) in ${module}, fixed in ${version} since ${since}")
+    overdue_annotations+=("$(annotation "${id} is not fixed in ${latest}" \
+      "${module} has the fix since ${version}, available since ${since}, and no release with it is due." \
+      "Next: update ${module} on main if it is older, then publish a release if changes by humans wait on main." \
+      "https://pkg.go.dev/vuln/${id}")")
   fi
 done < "$work/called.tsv"
-echo "overdue=${#overdue[@]}" >> "$output"
+write_annotations overdue "${overdue_annotations[@]}"
 if [ "${#overdue[@]}" -gt 0 ]; then
   say "Overdue fixes in ${latest}, available for more than seven days:"
   say ""
@@ -188,7 +237,9 @@ fi
 # Dependency updates that should have arrived by now: newer versions of the
 # modules in go.mod, which Dependabot updates, and open Dependabot pull
 # requests with a failed check.
+doing="looking for newer versions of the modules in go.mod"
 stalled=()
+stalled_annotations=()
 go mod edit -json | jq -r '.Require[]?.Path' > "$work/required.txt"
 mapfile -t required < "$work/required.txt"
 if [ "${#required[@]}" -gt 0 ]; then
@@ -197,18 +248,44 @@ if [ "${#required[@]}" -gt 0 ]; then
   while IFS=$'\t' read -r module version newer since; do
     if [ $((now - $(date -u -d "$since" +%s))) -gt "$overdue_after" ]; then
       stalled+=("${module} ${version} has ${newer}, published ${since}")
+      stalled_annotations+=("$(annotation "${module} is not updated to ${newer}" \
+        "main uses ${version}. ${newer} was published ${since}, and Dependabot has not brought it to main." \
+        "Next: see whether its pull request is open, and otherwise what Dependabot logged." \
+        "${repository}/pulls/app%2Fdependabot" "${repository}/network/updates")")
     fi
   done < "$work/updates.tsv"
 fi
+# Prints the first message of a failed job that says more than that a command
+# failed, or nothing when there is none. $1 is the link to the job.
+cause() {
+  local job="${1##*/job/}"
+  [[ "$job" =~ ^[0-9]+$ ]] || return 0
+  retry gh api "repos/{owner}/{repo}/check-runs/${job}/annotations" --jq '
+    [.[] | select(.annotation_level == "failure")
+      | ((.title // "") | if . == "" then . else . + ": " end) + .message
+      | select(startswith("Process completed with exit code") | not)][0] // ""
+    | gsub("\\s+"; " ") | .[:500]'
+}
+
+doing="looking for pull requests by Dependabot with a failed check"
+# shellcheck disable=SC2016 # $pull is a variable of jq.
 retry gh pr list --author app/dependabot --state open --limit 100 \
   --json number,title,statusCheckRollup \
-  --jq '.[] | select(any(.statusCheckRollup[];
+  --jq '.[] | . as $pull | [.statusCheckRollup[] | select(
       (.conclusion // "" | IN("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")) or
-      (.state // "" | IN("FAILURE", "ERROR")))) | [.number, .title] | @tsv' > "$work/pulls.tsv"
-while IFS=$'\t' read -r number title; do
-  stalled+=("#${number} ${title} has a failed check")
+      (.state // "" | IN("FAILURE", "ERROR")))][0] // empty |
+    [$pull.number, $pull.title, .name // .context, .detailsUrl // .targetUrl // "-"] | @tsv' > "$work/pulls.tsv"
+while IFS=$'\t' read -r number title check link; do
+  stalled+=("#${number} ${title} has a failed check: ${check}")
+  why="$(cause "$link")"
+  stalled_annotations+=("$(annotation "PR #${number} cannot be merged" \
+    "${title}" \
+    "Cause: ${check} failed. ${why:-The job and its log show why.}" \
+    "Next: rerun the failed job if the cause was temporary. Otherwise fix it, or close the pull request." \
+    "$link" "${repository}/pull/${number}")")
 done < "$work/pulls.tsv"
-echo "stalled=${#stalled[@]}" >> "$output"
+write_annotations stalled "${stalled_annotations[@]}"
+doing="writing the release notes"
 if [ "${#stalled[@]}" -gt 0 ]; then
   say "Stalled dependency updates:"
   say ""

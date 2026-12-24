@@ -26,6 +26,12 @@ jobs:
       - name: Pull the Pushgateway image
         run: retry docker pull -q prom/pushgateway:latest
       - name: Run integration tests against the latest Pushgateway image
+        id: test
         run: go test -tags integration -count=1 -skip TestPerformance -v ./integration/
         env:
           PUSHGATEWAY_IMAGE: prom/pushgateway:latest
+      - name: Say what the failure means
+        if: failure() && steps.test.outcome == 'failure'
+        run: |
+          version="$(docker run --rm prom/pushgateway:latest --version 2>&1 | head -n 1)"
+          echo "::error title=The proxy fails its tests against the latest Pushgateway::${version}%0ANext: read which test failed in this job's log. If the same commit passes against the pinned version in CI, Pushgateway changed, and the proxy may need a change."
